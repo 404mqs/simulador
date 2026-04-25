@@ -1,0 +1,7 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(python -c \"import flask, numpy, sympy, scipy, matplotlib; print\\('OK'\\)\")"
+    ]
+  }
+}

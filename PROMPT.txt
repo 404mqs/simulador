@@ -1,0 +1,37 @@
+
+
+Rol y Contexto:
+
+Actúa como un Desarrollador Full-Stack y experto en Python. Te adjunto un archivo .PY que contiene mis scripts de métodos numéricos para la materia de Modelado y Simulación (incluye algoritmos como Newton-Raphson, Aitken, Lagrange, Diferencias Finitas e Integración de Newton-Cotes).
+
+
+
+Objetivo:
+
+Quiero migrar todo este entorno a una aplicación web limpia y moderna. Como los scripts utilizan numpy, sympy y scipy, necesito que construyas un backend ligero en Python (preferentemente Flask o FastAPI) y un frontend en HTML/CSS/JS (podés usar Bootstrap o Tailwind para agilizar el diseño).
+
+
+
+Requerimientos Core de la Aplicación:
+
+
+
+Navegación Fácil: Una barra lateral o menú superior claro donde pueda clickear y cambiar entre los distintos métodos numéricos fácilmente.
+
+
+
+Traductor de Funciones Matemáticas: Los inputs del frontend donde yo escriba la función (ej: 1/sqrt(2) * x**(2*x) o sin(x) + e^x) deben ser procesados de forma segura en el backend para que sympy.sympify los entienda sin crashear. Agregá el manejo de errores necesario para advertir si escribí mal la sintaxis.
+
+
+
+Output Formateado para Copiar a Papel (CRÍTICO): Mis scripts actuales imprimen por consola un desglose paso a paso muy detallado (fórmula teórica, sustitución numérica y resultados parciales/finales). El frontend DEBE respetar y mostrar este desglose de forma impecable. Utiliza bloques <pre><code> o tarjetas estilizadas para que yo pueda leer el paso a paso y transcribirlo literalmente a la hoja de papel en mis exámenes. No resumas ni ocultes los cálculos intermedios de mis funciones.
+
+
+
+Manejo de Gráficos: Para los métodos que generan gráficos (como Lagrange o Newton-Raphson), el backend debe devolver la imagen (por ejemplo, codificada en base64) para que se renderice automáticamente en el HTML debajo de los cálculos.
+
+
+
+Entregables:
+
+Por favor, generá la estructura completa del proyecto: el archivo principal del servidor (ej. app.py), los templates HTML. Idealmente quiero poder apretar solo en index.html y que me abra toda la pagina.. GENERA TODO y genera una visual agradable y que sea facil de usar
