@@ -4,12 +4,58 @@ Métodos numéricos - Modelado y Simulación.
 Funciones puras: cálculo + print. Sin ejecuciones de ejemplo.
 """
 
+import re
 import numpy as np
 import math
 import sympy as sp
 import scipy.integrate as spi
 import scipy.stats as stats
 import matplotlib.pyplot as plt
+import concurrent.futures
+
+
+# ═══════════════════════════════════════════════════════════
+#  HELPER: pretty-print de expresiones simbólicas
+# ═══════════════════════════════════════════════════════════
+_SUP_MAP = {'0':'⁰','1':'¹','2':'²','3':'³','4':'⁴','5':'⁵','6':'⁶','7':'⁷','8':'⁸','9':'⁹','-':'⁻','+':'⁺'}
+
+
+def pretty(expr):
+    """Convierte una expresión sympy / string Python a notación legible.
+    Ejemplos:
+      sqrt(2)*x**(2*x-1)*(log(x)+1)**2  →  √2·x^(2x-1)·(ln(x)+1)²
+    """
+    s = str(expr) if not isinstance(expr, str) else expr
+
+    def to_sup(t):
+        return ''.join(_SUP_MAP.get(c, c) for c in t)
+
+    # 1. Potencias con paréntesis: **(...) → ^(...)
+    while True:
+        new_s = re.sub(r'\*\*\(([^()]*)\)', r'^(\1)', s)
+        if new_s == s:
+            break
+        s = new_s
+    # 2. Potencias simples: **letra → ^letra
+    s = re.sub(r'\*\*([a-zA-Z])', r'^\1', s)
+    # 3. Potencias enteras: **n → superscript Unicode
+    s = re.sub(r'\*\*(-?\d+)', lambda m: to_sup(m.group(1)), s)
+    # 4. sqrt(x) → √(x)  ;  √(N) → √N para enteros
+    s = re.sub(r'\bsqrt\(', '√(', s)
+    s = re.sub(r'√\((\d+)\)', r'√\1', s)
+    # 5. log → ln
+    s = re.sub(r'\blog\(', 'ln(', s)
+    # 6. exp(x) → e^(x), e^x para 1 caracter
+    s = re.sub(r'\bexp\(([a-zA-Z0-9])\)', r'e^\1', s)
+    s = re.sub(r'\bexp\(', 'e^(', s)
+    # 7. pi → π, E → e (constante de Euler)
+    s = re.sub(r'\bpi\b', 'π', s)
+    s = re.sub(r'\bE\b', 'e', s)
+    # 8. * → ·  (multiplicación)
+    s = s.replace('*', '·')
+    # 9. _u → u (variable de sustitución de sympy)
+    s = re.sub(r'\b_u\b', 'u', s)
+    return s
 
 
 # ═══════════════════════════════════════════════════════════
@@ -25,9 +71,9 @@ def biseccion_detallada(f, a, b, tol=1e-6, max_iter=100):
     print(f"{'Iter':<5} | {'a':<10} | {'b':<10} | {'xm':<10} | {'Actualiza':<10}")
     print("-" * 55)
 
-    it = 1
+    it = 0
     while (b - a) / 2 > tol:
-        if it > max_iter:
+        if it >= max_iter:
             print(f"\n⚠️ Máximo de iteraciones ({max_iter}) alcanzado.")
             break
         xm = (a + b) / 2
@@ -69,7 +115,7 @@ def punto_fijo(g, x0, tol=1e-4, max_iter=50):
     for i in range(max_iter):
         x_nuevo = g(x_actual)
         error = abs(x_nuevo - x_actual)
-        print(f"{i+1:<10} | {x_actual:<12.6f} | {x_nuevo:<12.6f} | {error:<12.6f}")
+        print(f"{i:<10} | {x_actual:<12.6f} | {x_nuevo:<12.6f} | {error:<12.6f}")
         if error < tol:
             print("-" * 55)
             print(f"🎯 Convergió a {x_nuevo:.6f} en {i+1} iteraciones.")
@@ -79,6 +125,174 @@ def punto_fijo(g, x0, tol=1e-4, max_iter=50):
     print("-" * 55)
     print("❌ Se alcanzó el máximo de iteraciones sin converger.")
     return None
+
+
+# ═══════════════════════════════════════════════════════════
+#  BÚSQUEDA AUTOMÁTICA DE g(x) DESDE f(x)
+# ═══════════════════════════════════════════════════════════
+
+def _buscar_g_desde_f(f_sym, x, x0):
+    """
+    Dado f(x) y una semilla x0, encuentra g(x) tal que f(x)=0 ⟺ x=g(x)
+    y |g'(x0)| < 1 (condición de Lipschitz).
+
+    Estrategias:
+      1. sp.solve algebraico directo (con timeout)
+      2. Para cada término aditivo T donde x aparece como factor:
+         mueve el resto al otro lado y divide: x = -resto / (T/x)
+
+    Retorna (g_sym, g_num) o (None, None).
+    """
+    H = 1e-5
+    x0f = float(x0)
+
+    def lipschitz(g_s):
+        try:
+            gn = sp.lambdify(x, g_s, 'numpy')
+            val = abs((gn(x0f + H) - gn(x0f - H)) / (2 * H))
+            return round(float(val), 6)
+        except Exception:
+            return None
+
+    def x_es_factor(t):
+        """True si x aparece como factor directo en el término t."""
+        for a in sp.Mul.make_args(t):
+            if a is x:
+                return True
+        return False
+
+    def cofactor(t):
+        """Devuelve el producto de todos los factores de t excepto x."""
+        args = [a for a in sp.Mul.make_args(t) if a is not x]
+        return sp.Mul(*args) if args else sp.Integer(1)
+
+    candidatas = []  # (g_sym, pasos[], lip_val)
+
+    # --- Estrategia 1: sp.solve con timeout ---
+    try:
+        with concurrent.futures.ThreadPoolExecutor(max_workers=1) as ex:
+            fut = ex.submit(sp.solve, f_sym, x)
+            try:
+                sols = fut.result(timeout=5)
+            except concurrent.futures.TimeoutError:
+                sols = []
+        for s in sols:
+            lip = lipschitz(s)
+            pasos = [
+                f"  Partimos de f(x) = 0:",
+                f"    {pretty(f_sym)} = 0",
+                f"  Sympy despeja algebraicamente:",
+                f"    x = {pretty(s)}",
+                f"  g(x) = {pretty(s)}",
+            ]
+            candidatas.append((s, pasos, lip))
+    except Exception:
+        pass
+
+    def x_pow_info(t):
+        """Si t = c * x**n (c constante, n entero >= 1), retorna (c, n). Sino None."""
+        coeff, rest = t.as_coeff_Mul()
+        if rest is x:
+            return coeff, 1
+        if isinstance(rest, sp.Pow) and rest.base is x:
+            exp = rest.exp
+            if isinstance(exp, sp.Integer) and int(exp) >= 2 and not coeff.has(x):
+                return coeff, int(exp)
+        return None
+
+    terms = list(sp.Add.make_args(f_sym))
+    if len(terms) == 1:
+        terms = list(sp.Add.make_args(sp.expand(f_sym)))
+
+    # --- Estrategia 2: x como factor directo (ej: 2·x·cos(x)) ---
+    for i, t in enumerate(terms):
+        if not x_es_factor(t):
+            continue
+        try:
+            otros = cofactor(t)
+            otros_term = [terms[j] for j in range(len(terms)) if j != i]
+            resto = sp.Add(*otros_term) if otros_term else sp.Integer(0)
+            g = sp.simplify(-resto / otros)
+            lip = lipschitz(g)
+            pasos = [
+                f"  Partimos de f(x) = 0:",
+                f"    {pretty(f_sym)} = 0",
+                f"  Movemos los demas terminos al otro lado:",
+                f"    {pretty(t)} = {pretty(-resto)}",
+                f"  Dividimos por {pretty(otros)}:",
+                f"    x = {pretty(g)}",
+                f"  g(x) = {pretty(g)}",
+            ]
+            candidatas.append((g, pasos, lip))
+        except Exception:
+            continue
+
+    # --- Estrategia 3: c·x**n → tomar raíz n-ésima (ej: x**3 = sin(x)+5) ---
+    for i, t in enumerate(terms):
+        info = x_pow_info(t)
+        if info is None:
+            continue
+        try:
+            c, n = info
+            otros_term = [terms[j] for j in range(len(terms)) if j != i]
+            resto = sp.Add(*otros_term) if otros_term else sp.Integer(0)
+            inner = sp.simplify(-resto / c)
+            g = sp.Pow(inner, sp.Rational(1, n))
+            lip = lipschitz(g)
+            raiz_str = f"raiz {n}" if n > 1 else ""
+            pasos = [
+                f"  Partimos de f(x) = 0:",
+                f"    {pretty(f_sym)} = 0",
+                f"  Movemos los demas terminos al otro lado:",
+                f"    {pretty(t)} = {pretty(-resto)}",
+                f"  Dividimos por {pretty(c)} y tomamos {raiz_str}:",
+                f"    x = {pretty(g)}",
+                f"  g(x) = {pretty(g)}",
+            ]
+            candidatas.append((g, pasos, lip))
+        except Exception:
+            continue
+
+    if not candidatas:
+        print("\n  ⚠️  No se encontro g(x) automaticamente. Ingresala manualmente.")
+        return None, None
+
+    # Ordenar: primero las válidas (lip < 1), luego el resto
+    validas   = [(g, p, l) for g, p, l in candidatas if l is not None and l < 1]
+    invalidas = [(g, p, l) for g, p, l in candidatas if l is None or l >= 1]
+    ranking   = sorted(validas, key=lambda t: t[2]) + \
+                sorted(invalidas, key=lambda t: t[2] if t[2] is not None else 9999)
+
+    if not ranking:
+        return None, None
+
+    best_g, best_pasos, best_lip = ranking[0]
+
+    # Imprimir procedimiento
+    print("\n" + "=" * 60)
+    print(" DESPEJE AUTOMATICO DE g(x) DESDE f(x)")
+    print("=" * 60)
+    for linea in best_pasos:
+        print(linea)
+    print()
+    if best_lip is not None and best_lip < 1:
+        print(f"  OK Lipschitz en x0={x0f}: |g'(x0)| aprox {best_lip:.6f} < 1 -> valida")
+    else:
+        print(f"  AVISO |g'(x0)| aprox {best_lip} -- no cumple Lipschitz, puede diverger")
+
+    # Mostrar otras candidatas
+    if len(ranking) > 1:
+        print(f"\n  Otras candidatas evaluadas:")
+        for g_alt, _, l_alt in ranking[1:]:
+            estado = f"|g'(x0)| aprox {l_alt:.4f}" if l_alt is not None else "error al evaluar"
+            marca = "OK" if (l_alt is not None and l_alt < 1) else "XX"
+            print(f"    [{marca}]  g(x) = {pretty(g_alt)}   ({estado})")
+
+    try:
+        g_num = sp.lambdify(x, best_g, 'numpy')
+        return best_g, g_num
+    except Exception:
+        return None, None
 
 
 # ═══════════════════════════════════════════════════════════
@@ -118,7 +332,7 @@ def aitken_steffensen(g, x0, tol=1e-6, max_iter=50):
     print("-" * 55)
 
     xi = x0
-    for i in range(1, max_iter + 1):
+    for i in range(max_iter):
         x1 = g(xi)
         x2 = g(x1)
         denominador = x2 - 2 * x1 + xi
@@ -132,7 +346,7 @@ def aitken_steffensen(g, x0, tol=1e-6, max_iter=50):
         print(f"{i:<5} | {xi:<10.6f} | {x_acc:<15.6f} | {error:<10.2e}")
 
         if error < tol:
-            print(f"\n✅ Convergió en {i} iteraciones.")
+            print(f"\n✅ Convergió en {i+1} iteraciones.")
             print(f"🚀 Raíz aproximada (6 cifras): {x_acc:.6f}")
             return x_acc
 
@@ -162,7 +376,7 @@ def newton_raphson(f, df, x0, tol=1e-8, max_iter=50):
 
         x_next = xi - f_xi / df_xi
         error = abs(x_next - xi)
-        print(f"{i+1:<5} | {xi:<12.8f} | {f_xi:<12.8f} | {df_xi:<12.8f} | {x_next:<12.8f} | {error:<12.8f}")
+        print(f"{i:<5} | {xi:<12.8f} | {f_xi:<12.8f} | {df_xi:<12.8f} | {x_next:<12.8f} | {error:<12.8f}")
 
         if error < tol:
             print(f"\n✅ Convergencia alcanzada tras {i+1} iteraciones.")
@@ -213,6 +427,8 @@ def _formato_potencia(poly):
     coeffs = poly.coeffs
     grado = len(coeffs) - 1
     partes = []
+    SUP = {'0':'⁰','1':'¹','2':'²','3':'³','4':'⁴','5':'⁵','6':'⁶','7':'⁷','8':'⁸','9':'⁹'}
+    def to_sup(n): return ''.join(SUP.get(c, c) for c in str(n))
     for i, c in enumerate(coeffs):
         pwr = grado - i
         if abs(c) < 1e-7:
@@ -220,7 +436,7 @@ def _formato_potencia(poly):
         signo = "+ " if c > 0 and i > 0 else ("- " if c < 0 and i > 0 else ("-" if c < 0 else ""))
         valor = abs(c)
         if pwr > 1:
-            partes.append(f"{signo}{valor:.4f}x**{pwr}")
+            partes.append(f"{signo}{valor:.4f}x{to_sup(pwr)}")
         elif pwr == 1:
             partes.append(f"{signo}{valor:.4f}x")
         else:
@@ -457,6 +673,8 @@ def reporte_maestro(data_input, punto_x, h_val, orden=2,
             f2_num = "N/A"
 
     print(f"=== REPORTE PARA x = {punto_x} (h = {h_val}) ===")
+    if isinstance(data_input, str):
+        print(f"FUNCIÓN: f(x) = {pretty(f_simbolica)}")
     print(f"MÉTODO: {metodo} | ORDEN: {orden}")
     print("-" * 50)
     print("1ra DERIVADA:")
@@ -497,7 +715,16 @@ def reporte_newton_cotes(funcion_texto, a, b, n, metodo=None, xi_eval=None):
 
     h = (b - a) / n
     puntos_x = np.linspace(a, b, n + 1)
-    puntos_y = f_num(puntos_x)
+    puntos_y = np.array([float(f_num(xi)) for xi in puntos_x], dtype=float)
+    # Singularidades removibles: reemplazar nan/inf con el límite simbólico
+    for idx, yi in enumerate(puntos_y):
+        if not np.isfinite(yi):
+            try:
+                lim_val = float(sp.limit(f_sym, x_sym, puntos_x[idx]))
+                puntos_y[idx] = lim_val
+                print(f"  [Nota] f({puntos_x[idx]:.4f}) indeterminado -> limite = {lim_val:.6f}")
+            except Exception:
+                pass
 
     def sub(i):
         return "".join([chr(0x2080 + int(d)) for d in str(i)])
@@ -591,7 +818,7 @@ def reporte_newton_cotes(funcion_texto, a, b, n, metodo=None, xi_eval=None):
     print(f"{'='*65}")
     print(f"SISTEMA DE INTEGRACIÓN NEWTON-COTES")
     print(f"{'='*65}")
-    print(f"Función: f(x) = {funcion_texto}")
+    print(f"Función: f(x) = {pretty(f_sym)}")
     print(f"Intervalo: [a={a}, b={b}]  |  n = {n}  |  h = {h:.6f}")
     print(f"Método Utilizado: {nombre}")
     print(f"Razón de selección: {razon}")
@@ -604,9 +831,16 @@ def reporte_newton_cotes(funcion_texto, a, b, n, metodo=None, xi_eval=None):
     print(f"ERROR ABSOLUTO (Ea):  {abs(valor_real - integral_aprox):.12f}")
 
     if xi_eval is not None:
-        print(f"{'-'*65}")
-        print(f"CÁLCULO DEL ERROR DE TRUNCAMIENTO TEÓRICO (ξ = {xi_eval})")
-        print(f"{'-'*65}")
+        print(f"{'='*65}")
+        print(f"CÁLCULO DEL ERROR DE TRUNCAMIENTO TEÓRICO")
+        print(f"{'='*65}")
+        print(f"\nEl error de truncamiento mide cuánto se desvía la aproximación")
+        print(f"respecto al valor exacto de la integral, en función de:")
+        print(f"  - La longitud del intervalo (b - a)")
+        print(f"  - El paso h = (b-a)/n")
+        print(f"  - Una derivada de f evaluada en un punto ξ ∈ [a, b]")
+        print(f"\nEl punto ξ representa el 'peor caso' donde la derivada toma")
+        print(f"su valor extremo. Para este ejercicio se usa ξ = {xi_eval}.\n")
 
         if metodo == "trapecio":
             derivada = sp.diff(f_sym, x_sym, 2)
@@ -614,12 +848,19 @@ def reporte_newton_cotes(funcion_texto, a, b, n, metodo=None, xi_eval=None):
             coef = -(b - a) / 12
             h2 = h ** 2
             et = coef * h2 * val_d
-            print(f"1. Fórmula: Et = -[(b-a)/12] * h² * f''(ξ)")
-            print(f"2. Derivada f''(x): {sp.simplify(derivada)}")
-            print(f"3. Evaluando f''({xi_eval}): {val_d:.6f}")
-            print(f"4. Sustitución: Et = -[({b}-{a})/12] * ({h:.4f})² * ({val_d:.6f})")
-            print(f"5. Cuenta parcial: Et = ({coef:.6f}) * ({h2:.6f}) * ({val_d:.6f})")
-            print(f"🚀 Et = {et:.8f}")
+            print(f"─── Trapecio Compuesto ───")
+            print(f"\n[1] Fórmula del error:")
+            print(f"      Et = -[(b-a)/12] · h² · f''(ξ)")
+            print(f"\n[2] Calculamos la 2da derivada de f(x):")
+            print(f"      f(x)  = {pretty(f_sym)}")
+            print(f"      f''(x) = {pretty(sp.simplify(derivada))}")
+            print(f"\n[3] Evaluamos f''(ξ) con ξ = {xi_eval}:")
+            print(f"      f''({xi_eval}) = {val_d:.6f}")
+            print(f"\n[4] Sustituimos en la fórmula:")
+            print(f"      Et = -[({b} - {a})/12] · ({h:.4f})² · ({val_d:.6f})")
+            print(f"      Et = ({coef:.6f}) · ({h2:.6f}) · ({val_d:.6f})")
+            print(f"\n[5] Resultado:")
+            print(f"      🚀  Et = {et:.8f}")
 
         elif metodo == "simpson13":
             derivada = sp.diff(f_sym, x_sym, 4)
@@ -627,12 +868,21 @@ def reporte_newton_cotes(funcion_texto, a, b, n, metodo=None, xi_eval=None):
             coef = -(b - a) / 180
             h4 = h ** 4
             et = coef * h4 * val_d
-            print(f"1. Fórmula: Es = -[(b-a)/180] * h⁴ * f''''(ξ)")
-            print(f"2. Derivada f''''(x): {sp.simplify(derivada)}")
-            print(f"3. Evaluando f''''({xi_eval}): {val_d:.6f}")
-            print(f"4. Sustitución: Es = -[({b}-{a})/180] * ({h:.4f})⁴ * ({val_d:.6f})")
-            print(f"5. Cuenta parcial: Es = ({coef:.6f}) * ({h4:.6f}) * ({val_d:.6f})")
-            print(f"🚀 Es = {et:.8f}")
+            print(f"─── Simpson 1/3 Compuesto ───")
+            print(f"\n[1] Fórmula del error:")
+            print(f"      Es = -[(b-a)/180] · h⁴ · f⁽⁴⁾(ξ)")
+            print(f"      (depende de la 4ta derivada porque Simpson 1/3 es exacto para")
+            print(f"      polinomios hasta grado 3)")
+            print(f"\n[2] Calculamos la 4ta derivada de f(x):")
+            print(f"      f(x)     = {pretty(f_sym)}")
+            print(f"      f⁽⁴⁾(x)  = {pretty(sp.simplify(derivada))}")
+            print(f"\n[3] Evaluamos f⁽⁴⁾(ξ) con ξ = {xi_eval}:")
+            print(f"      f⁽⁴⁾({xi_eval}) = {val_d:.6f}")
+            print(f"\n[4] Sustituimos en la fórmula:")
+            print(f"      Es = -[({b} - {a})/180] · ({h:.4f})⁴ · ({val_d:.6f})")
+            print(f"      Es = ({coef:.6f}) · ({h4:.6f}) · ({val_d:.6f})")
+            print(f"\n[5] Resultado:")
+            print(f"      🚀  Es = {et:.8f}")
 
         elif metodo == "simpson38":
             derivada = sp.diff(f_sym, x_sym, 4)
@@ -640,12 +890,19 @@ def reporte_newton_cotes(funcion_texto, a, b, n, metodo=None, xi_eval=None):
             coef = -(b - a) / 80
             h4 = h ** 4
             et = coef * h4 * val_d
-            print(f"1. Fórmula: E38 = -[(b-a)/80] * h⁴ * f''''(ξ)")
-            print(f"2. Derivada f''''(x): {sp.simplify(derivada)}")
-            print(f"3. Evaluando f''''({xi_eval}): {val_d:.6f}")
-            print(f"4. Sustitución: E38 = -[({b}-{a})/80] * ({h:.4f})⁴ * ({val_d:.6f})")
-            print(f"5. Cuenta parcial: E38 = ({coef:.6f}) * ({h4:.6f}) * ({val_d:.6f})")
-            print(f"🚀 E38 = {et:.8f}")
+            print(f"─── Simpson 3/8 Compuesto ───")
+            print(f"\n[1] Fórmula del error:")
+            print(f"      E38 = -[(b-a)/80] · h⁴ · f⁽⁴⁾(ξ)")
+            print(f"\n[2] Calculamos la 4ta derivada de f(x):")
+            print(f"      f(x)     = {pretty(f_sym)}")
+            print(f"      f⁽⁴⁾(x)  = {pretty(sp.simplify(derivada))}")
+            print(f"\n[3] Evaluamos f⁽⁴⁾(ξ) con ξ = {xi_eval}:")
+            print(f"      f⁽⁴⁾({xi_eval}) = {val_d:.6f}")
+            print(f"\n[4] Sustituimos en la fórmula:")
+            print(f"      E38 = -[({b} - {a})/80] · ({h:.4f})⁴ · ({val_d:.6f})")
+            print(f"      E38 = ({coef:.6f}) · ({h4:.6f}) · ({val_d:.6f})")
+            print(f"\n[5] Resultado:")
+            print(f"      🚀  E38 = {et:.8f}")
 
     print(f"{'='*65}\n")
     return integral_aprox
@@ -659,7 +916,12 @@ class SimuladorMontecarlo:
     def __init__(self, n_simulaciones=100000, semilla=None):
         self.n_default = n_simulaciones
         self.semilla = semilla
-        self.rng = np.random.default_rng(semilla)
+        self._reset_seed()
+
+    def _reset_seed(self):
+        """Aplica np.random.seed(semilla) clásico (compatible con código de cátedra)."""
+        if self.semilla is not None:
+            np.random.seed(self.semilla)
 
     def _obtener_z(self, nivel_confianza):
         alfa = 1 - (nivel_confianza / 100.0)
@@ -673,14 +935,16 @@ class SimuladorMontecarlo:
         print(" - Figura contenedora: Cuadrado de lado 2 (Área = 4)")
         print(" - Figura de interés:  Círculo de radio 1 (Área = π)")
         print(f" - Muestra (n):        {n_tiros} puntos aleatorios")
+        if self.semilla is not None:
+            print(f" - Semilla:            np.random.seed({self.semilla})")
 
         print("\n" + "─" * 70)
         print("[PASO 1] LANZAMIENTO DE PUNTOS ALEATORIOS")
         print("─" * 70)
 
-        rng = np.random.default_rng(self.semilla)
-        x = rng.uniform(-1, 1, n_tiros)
-        y = rng.uniform(-1, 1, n_tiros)
+        self._reset_seed()
+        x = np.random.uniform(-1, 1, n_tiros)
+        y = np.random.uniform(-1, 1, n_tiros)
         dentro = x ** 2 + y ** 2 <= 1
         aciertos = np.sum(dentro)
 
@@ -722,8 +986,8 @@ class SimuladorMontecarlo:
         if n is None:
             n = self.n_default
         z_critico = self._obtener_z(nivel_confianza)
-        rng = np.random.default_rng(self.semilla)
-        x = rng.uniform(a, b, n)
+        self._reset_seed()
+        x = np.random.uniform(a, b, n)
         y_vals = funcion(x)
 
         print("═" * 80)
@@ -767,13 +1031,13 @@ class SimuladorMontecarlo:
 
         return area_final
 
-    def estimar_doble_con_n_fijo_detallado(self, funcion, a, b, c, d, n=None, nivel_confianza=90):
+    def estimar_doble_con_n_fijo_detallado(self, funcion, a, b, c, d, n=None, nivel_confianza=95):
         if n is None:
             n = self.n_default
         z_critico = self._obtener_z(nivel_confianza)
-        rng = np.random.default_rng(self.semilla)
-        x = rng.uniform(a, b, n)
-        y = rng.uniform(c, d, n)
+        self._reset_seed()
+        x = np.random.uniform(a, b, n)
+        y = np.random.uniform(c, d, n)
         z_vals = funcion(x, y)
 
         print("═" * 80)
@@ -784,34 +1048,73 @@ class SimuladorMontecarlo:
         print(f"\n[ DATOS INICIALES ]")
         print(f"  Límites X = [{a}, {b}]  |  Límites Y = [{c}, {d}]")
         print(f"  Área Base = (b-a)*(d-c) = {area_base}  |  n = {n}")
+        if self.semilla is not None:
+            print(f"  Semilla   = np.random.seed({self.semilla})")
+        print(f"  Z crítico ({nivel_confianza}%) = {z_critico:.4f}")
 
         print(f"\n[ PRIMERAS 3 ITERACIONES ]")
         for i in range(min(3, n)):
-            print(f"  i={i+1} | x={x[i]:.4f}, y={y[i]:.4f}  -->  f(x,y) = {z_vals[i]:.6f}")
-        print(f"  ... (hasta {n})")
+            print(f"  i={i+1} | x={x[i]:.6f}, y={y[i]:.6f}  -->  f(x,y) = {z_vals[i]:.6f}")
+        print(f"  ... (hasta n = {n})")
 
-        media_z = np.mean(z_vals)
+        media_z = float(np.mean(z_vals))
         volumen_final = area_base * media_z
-        print(f"\n[ 1. VOLUMEN ]")
-        print(f"  Media = {np.sum(z_vals):.4f} / {n} = {media_z:.6f}")
-        print(f"  Vol   = Área_Base * Media = {area_base} * {media_z:.6f} = {volumen_final:.6f}")
-
-        suma_cuadrados = np.sum((z_vals - media_z) ** 2)
-        desviacion = np.sqrt(suma_cuadrados / (n - 1))
+        suma_cuadrados = float(np.sum((z_vals - media_z) ** 2))
+        varianza = suma_cuadrados / (n - 1)
+        desviacion = float(np.sqrt(varianza))
         error_estandar = area_base * (desviacion / np.sqrt(n))
         error_logrado = z_critico * error_estandar
+        ic_inf = volumen_final - error_logrado
+        ic_sup = volumen_final + error_logrado
 
-        print(f"\n[ 2. ESTADÍSTICAS Y ERROR ]")
-        print(f"  s   = √( {suma_cuadrados:.4f} / {n - 1} ) = {desviacion:.6f}")
-        print(f"  EE  = {area_base} * ({desviacion:.6f} / √{n}) = {error_estandar:.6f}")
-        print(f"  Margen = Z * EE = {z_critico:.4f} * {error_estandar:.6f} = {error_logrado:.6f}")
+        print(f"\n[ 1. VOLUMEN (ESTIMACIÓN) ]")
+        print(f"  Media muestral ȳ = Σf(xᵢ,yᵢ)/n = {np.sum(z_vals):.6f} / {n} = {media_z:.6f}")
+        print(f"  Volumen ≈ Área_Base · ȳ = {area_base} · {media_z:.6f} = {volumen_final:.6f}")
 
-        print(f"\n[ 3. INTERVALO DE CONFIANZA ]")
-        print(f"  IC = [ {volumen_final:.6f} - {error_logrado:.6f} , {volumen_final:.6f} + {error_logrado:.6f} ]")
-        print(f"  IC = [ {volumen_final - error_logrado:.6f} , {volumen_final + error_logrado:.6f} ]")
+        print(f"\n[ 2. VARIANZA Y DESVÍO MUESTRAL ]")
+        print(f"  Σ(yᵢ - ȳ)² = {suma_cuadrados:.6f}")
+        print(f"  s² = Σ(yᵢ - ȳ)² / (n-1) = {suma_cuadrados:.6f} / {n-1} = {varianza:.6f}")
+        print(f"  s  = √s² = {desviacion:.6f}")
+
+        print(f"\n[ 3. ERROR ESTÁNDAR ]")
+        print(f"  EE = Área_Base · (s / √n) = {area_base} · ({desviacion:.6f} / √{n})")
+        print(f"  EE = {error_estandar:.6f}")
+
+        print(f"\n[ 4. MARGEN DE ERROR ]")
+        print(f"  E = Z · EE = {z_critico:.4f} · {error_estandar:.6f} = {error_logrado:.6f}")
+
+        print(f"\n[ 5. INTERVALO DE CONFIANZA AL {nivel_confianza}% ]")
+        print(f"  IC = [Vol - E ; Vol + E]")
+        print(f"  IC = [{volumen_final:.6f} - {error_logrado:.6f} ; {volumen_final:.6f} + {error_logrado:.6f}]")
+        print(f"  IC = [{ic_inf:.6f} ; {ic_sup:.6f}]")
+
+        print(f"\n┌─────────────────────────────────────────┐")
+        print(f"│ TABLA RESUMEN                           │")
+        print(f"├─────────────────────────────────────────┤")
+        print(f"│ n              = {n:<22}│")
+        print(f"│ Media muestral = {media_z:<22.6f}│")
+        print(f"│ Varianza  s²   = {varianza:<22.6f}│")
+        print(f"│ Desvío    s    = {desviacion:<22.6f}│")
+        print(f"│ Error est.EE   = {error_estandar:<22.6f}│")
+        print(f"│ Z ({nivel_confianza}%)         = {z_critico:<22.4f}│")
+        print(f"│ Margen err.E   = {error_logrado:<22.6f}│")
+        print(f"│ Volumen        = {volumen_final:<22.6f}│")
+        print(f"│ IC inferior    = {ic_inf:<22.6f}│")
+        print(f"│ IC superior    = {ic_sup:<22.6f}│")
+        print(f"└─────────────────────────────────────────┘")
         print("═" * 80 + "\n")
 
-        return volumen_final
+        return {
+            'volumen': volumen_final,
+            'media': media_z,
+            'varianza': varianza,
+            'desviacion': desviacion,
+            'error_estandar': error_estandar,
+            'error_margen': error_logrado,
+            'z': z_critico,
+            'ic': (ic_inf, ic_sup),
+            'n': n,
+        }
 
     def integrar_con_error_objetivo(self, funcion, a, b, error_maximo, confianza_z, n_piloto=1000):
         escala = b - a
@@ -825,8 +1128,8 @@ class SimuladorMontecarlo:
         print(f"[PASO 1] PRUEBA PILOTO (n = {n_piloto})")
         print("─" * 70)
 
-        rng = np.random.default_rng(self.semilla)
-        x_piloto = rng.uniform(a, b, n_piloto)
+        self._reset_seed()
+        x_piloto = np.random.uniform(a, b, n_piloto)
         y_piloto = funcion(x_piloto)
         y_prom = np.mean(y_piloto)
         suma_dif2 = np.sum((y_piloto - y_prom) ** 2)
@@ -852,7 +1155,7 @@ class SimuladorMontecarlo:
         print(f"[PASO 3] SIMULACIÓN FINAL (N = {n_necesario})")
         print("─" * 70)
 
-        x_final = rng.uniform(a, b, n_necesario)
+        x_final = np.random.uniform(a, b, n_necesario)
         y_final = funcion(x_final)
         prom_final = np.mean(y_final)
         area_final = escala * prom_final
@@ -877,9 +1180,9 @@ class SimuladorMontecarlo:
         return area_final
 
     def rechazo_entre_curvas(self, f_piso, g_techo, n=10000, a=0, b=1):
-        rng = np.random.default_rng(self.semilla)
-        x = rng.uniform(a, b, n)
-        y = rng.uniform(0, 1, n)
+        self._reset_seed()
+        x = np.random.uniform(a, b, n)
+        y = np.random.uniform(0, 1, n)
 
         techo = g_techo(x)
         piso = f_piso(x)
@@ -911,3 +1214,1016 @@ class SimuladorMontecarlo:
         plt.grid(True, linestyle='--', alpha=0.5)
 
         return area_estimada
+
+
+# ═══════════════════════════════════════════════════════════
+#  PUNTO 1 — COMPARATIVO BOLZANO + STEFFENSEN + NEWTON
+# ═══════════════════════════════════════════════════════════
+
+def comparar_steffensen_newton(f_str, g_str, a, b, x0, tol_steff=1e-6,
+                               tol_newton=1e-8, max_iter=50, forzar=False):
+    """Corre Bolzano + Steffensen + Newton sobre la misma f y arma análisis comparativo."""
+    x_sym = sp.symbols('x')
+    f_sym = sp.sympify(f_str)
+    f_num = sp.lambdify(x_sym, f_sym, 'numpy')
+
+    df_sym = sp.diff(f_sym, x_sym)
+    df_num = sp.lambdify(x_sym, df_sym, 'numpy')
+
+    g_sym = sp.sympify(g_str) if g_str else None
+    g_num = sp.lambdify(x_sym, g_sym, 'numpy') if g_sym is not None else None
+
+    print("█" * 80)
+    print(" PUNTO 1 — RESOLUCIÓN COMPLETA: BOLZANO + STEFFENSEN + NEWTON-RAPHSON")
+    print("█" * 80)
+    print(f"  f(x) = {pretty(f_sym)}")
+    print(f"  f'(x) = {pretty(df_sym)}")
+    if g_sym is not None:
+        print(f"  g(x) = {pretty(g_sym)}  (función auxiliar de iteración — ingresada manualmente)")
+    print(f"  Intervalo: [{a}, {b}]   Semilla x₀ = {x0}")
+    print()
+
+    # Si no se proveyó g(x), intentar encontrarla automáticamente
+    if g_num is None:
+        g_sym, g_num = _buscar_g_desde_f(f_sym, x_sym, x0)
+        if g_sym is not None:
+            print(f"  g(x) encontrada: {pretty(g_sym)}")
+        print()
+
+    # 1) Bolzano
+    print("\n" + "═" * 80)
+    print(" PARTE A) DEMOSTRACIÓN POR BOLZANO")
+    print("═" * 80)
+    cumple_bolzano = demostrar_bolzano(f_num, a, b)
+
+    raiz_steff = None
+    iter_steff = None
+
+    # 2) Steffensen
+    if g_num is not None:
+        print("\n" + "═" * 80)
+        print(" PARTE B-1) STEFFENSEN-AITKEN (con función auxiliar g(x))")
+        print("═" * 80)
+        print(f"\n  Idea: Punto Fijo (x = g(x)) acelerado con la transformación Δ² de Aitken.")
+        print(f"\n  Fórmula:  x_acc = x_i - (g(x_i) - x_i)² / (g(g(x_i)) - 2·g(x_i) + x_i)")
+        print(f"\n  Requiere |g'(x)| < 1 en un entorno de la raíz (condición de Lipschitz).")
+        print(f"  Verificamos esta condición en la semilla x₀ = {x0}:\n")
+        cumple_lipschitz = verificar_lipschitz_semilla(g_num, x0)
+        if cumple_lipschitz or forzar:
+            if not cumple_lipschitz:
+                print("\n⚠️ Forzando ejecución a pesar de que falló Lipschitz...")
+            raiz_steff, iter_steff = _aitken_steffensen_con_count(g_num, x0, tol_steff, max_iter)
+        else:
+            print("\n🛑 No se ejecuta Steffensen porque |g'(x₀)| ≥ 1.")
+    else:
+        print("\n⚠️ No se proveyó g(x) para Steffensen — se omite esa parte.")
+
+    # 3) Newton-Raphson
+    print("\n" + "═" * 80)
+    print(" PARTE B-2) NEWTON-RAPHSON")
+    print("═" * 80)
+    print(f"\n  Fórmula iterativa:  x_{{i+1}} = x_i - f(x_i)/f'(x_i)")
+    print(f"\n  Datos:")
+    print(f"    f(x)  = {pretty(f_sym)}")
+    print(f"    f'(x) = {pretty(df_sym)}    (derivada calculada simbólicamente)")
+    print(f"    x₀    = {x0}")
+    print(f"    tol   = {tol_newton}")
+    print(f"\n  El método itera mientras |x_{{i+1}} - x_i| ≥ tol.")
+    print(f"  La convergencia es CUADRÁTICA cerca de la raíz simple.\n")
+    raiz_newton, iter_newton = _newton_raphson_con_count(f_num, df_num, x0, tol_newton, max_iter)
+
+    # 4) Análisis comparativo
+    print("\n" + "═" * 80)
+    print(" PARTE C) ANÁLISIS COMPARATIVO")
+    print("═" * 80)
+    print(f"\n┌{'─'*22}┬{'─'*16}┬{'─'*18}┬{'─'*18}┐")
+    print(f"│ {'MÉTODO':<20} │ {'ITERACIONES':<14} │ {'RAÍZ':<16} │ {'TOLERANCIA':<16} │")
+    print(f"├{'─'*22}┼{'─'*16}┼{'─'*18}┼{'─'*18}┤")
+    s_iter = str(iter_steff) if iter_steff is not None else 'N/A'
+    s_raiz = f"{raiz_steff:.6f}" if raiz_steff is not None else 'N/A'
+    print(f"│ {'Steffensen-Aitken':<20} │ {s_iter:<14} │ {s_raiz:<16} │ {tol_steff:<16} │")
+    n_iter = str(iter_newton) if iter_newton is not None else 'N/A'
+    n_raiz = f"{raiz_newton:.8f}" if raiz_newton is not None else 'N/A'
+    print(f"│ {'Newton-Raphson':<20} │ {n_iter:<14} │ {n_raiz:<16} │ {tol_newton:<16} │")
+    print(f"└{'─'*22}┴{'─'*16}┴{'─'*18}┴{'─'*18}┘")
+
+    print("\n[ CONVERGENCIA ]")
+    print("  • Newton-Raphson: convergencia CUADRÁTICA (orden 2).")
+    print("    El error se eleva al cuadrado en cada iteración cerca de la raíz.")
+    print("  • Steffensen-Aitken: convergencia CUADRÁTICA acelerada (orden ≥ 2).")
+    print("    Aplica la transformación Δ² de Aitken sobre el punto fijo.")
+
+    print("\n[ PRECISIÓN ]")
+    if raiz_steff is not None and raiz_newton is not None:
+        diff = abs(raiz_steff - raiz_newton)
+        print(f"  • Diferencia entre las dos raíces: |x_S - x_N| = {diff:.2e}")
+        print(f"  • Ambas convergen al mismo valor con la tolerancia exigida.")
+
+    print("\n[ DIFICULTAD ]")
+    print("  • Newton requiere CONOCER y EVALUAR f'(x).")
+    print("  • Steffensen NO requiere derivada — solo despeja g(x) tal que x = g(x).")
+    print("  • Steffensen evalúa g(x) DOS veces por iteración; Newton evalúa f y f' una vez.")
+
+    # 5) Gráfico
+    rng_plot = max(abs(b - a), 1.0)
+    x_vals = np.linspace(a - 0.3 * rng_plot, b + 0.3 * rng_plot, 600)
+    y_vals = f_num(x_vals)
+    plt.figure(figsize=(9, 5.5))
+    plt.plot(x_vals, y_vals, color='#2563eb', linewidth=2, label='f(x)')
+    plt.axhline(0, color='#374151', linewidth=1)
+    plt.axvline(a, color='#9ca3af', linewidth=0.7, linestyle=':')
+    plt.axvline(b, color='#9ca3af', linewidth=0.7, linestyle=':')
+    if raiz_newton is not None:
+        plt.plot(raiz_newton, 0, 'o', color='#dc2626', markersize=10, zorder=5,
+                 label=f'Newton ≈ {raiz_newton:.6f}')
+    if raiz_steff is not None:
+        plt.plot(raiz_steff, 0, 'x', color='#16a34a', markersize=12, zorder=5,
+                 label=f'Steffensen ≈ {raiz_steff:.6f}', markeredgewidth=3)
+    plt.title('Punto 1 — Raíz por Steffensen y Newton-Raphson')
+    plt.xlabel('x')
+    plt.ylabel('f(x)')
+    plt.grid(True, linestyle='--', alpha=0.5)
+    plt.legend()
+
+    print("\n" + "█" * 80 + "\n")
+    return {'steff': raiz_steff, 'newton': raiz_newton}
+
+
+def _aitken_steffensen_con_count(g, x0, tol, max_iter):
+    """Steffensen que devuelve también la cantidad de iteraciones."""
+    print(f"\n{'Iter':<5} | {'xi (Base)':<12} | {'x_acc (Aitken)':<15} | {'Error':<12}")
+    print("-" * 60)
+    xi = x0
+    for i in range(max_iter):
+        x1 = g(xi)
+        x2 = g(x1)
+        denom = x2 - 2 * x1 + xi
+        if abs(denom) < 1e-15:
+            print("❌ Denominador nulo.")
+            return xi, i + 1
+        x_acc = xi - ((x1 - xi) ** 2) / denom
+        error = abs(x_acc - xi)
+        print(f"{i:<5} | {xi:<12.6f} | {x_acc:<15.6f} | {error:<12.2e}")
+        if error < tol:
+            print(f"\n✅ Convergió en {i+1} iteraciones.")
+            print(f"🚀 Raíz aproximada (6 cifras): {x_acc:.6f}")
+            return x_acc, i + 1
+        xi = x_acc
+    print("\n❌ No convergió.")
+    return xi, max_iter
+
+
+def _newton_raphson_con_count(f, df, x0, tol, max_iter):
+    """Newton-Raphson que devuelve también la cantidad de iteraciones."""
+    print(f"\n{'Iter':<5} | {'xi':<14} | {'f(xi)':<14} | {'fp(xi)':<14} | {'x_next':<14} | {'Error':<14}")
+    print("-" * 95)
+    xi = x0
+    for i in range(max_iter):
+        f_xi = f(xi)
+        df_xi = df(xi)
+        if df_xi == 0:
+            print("⚠️ Derivada cero. El método falla.")
+            return None, i + 1
+        x_next = xi - f_xi / df_xi
+        error = abs(x_next - xi)
+        print(f"{i:<5} | {xi:<14.10f} | {f_xi:<14.10f} | {df_xi:<14.10f} | {x_next:<14.10f} | {error:<14.2e}")
+        if error < tol:
+            print(f"\n✅ Convergencia alcanzada tras {i+1} iteraciones.")
+            print(f"🚀 Raíz: x ≈ {x_next:.10f}")
+            return x_next, i + 1
+        xi = x_next
+    print("\n⚠️ Máximo de iteraciones sin converger.")
+    return xi, max_iter
+
+
+# ═══════════════════════════════════════════════════════════
+#  PUNTO 2 — LAGRANGE: BUSCAR k + DF CENTRAL SOBRE POLINOMIO
+# ═══════════════════════════════════════════════════════════
+
+def lagrange_con_k_y_df(x_pts, y_pts, idx_k, x_eval_df, h_df=None):
+    """
+    Construye polinomio Lagrange excluyendo el nodo idx_k (donde y es desconocido),
+    halla el valor que tendría ese nodo, después aplica DF central en x_eval_df
+    sobre una tabla generada por el polinomio (con paso h_df), y compara con la
+    derivada analítica del polinomio.
+    """
+    x_pts = np.array(x_pts, dtype=float)
+    y_pts = list(y_pts)
+
+    print("█" * 80)
+    print(" PUNTO 2 — LAGRANGE CON NODO INCÓGNITO + DF CENTRAL SOBRE EL POLINOMIO")
+    print("█" * 80)
+    print(f"\n  Tabla original:")
+    print(f"  ┌{'─'*8}┬" + "┬".join("─" * 12 for _ in x_pts) + "┐")
+    print(f"  │ {'x':<6} │ " + " │ ".join(f"{xv:<10}" for xv in x_pts) + " │")
+    fila_y = []
+    for i, yv in enumerate(y_pts):
+        if i == idx_k:
+            fila_y.append("k (?)")
+        else:
+            fila_y.append(str(yv))
+    print(f"  │ {'y':<6} │ " + " │ ".join(f"{v:<10}" for v in fila_y) + " │")
+    print(f"  └{'─'*8}┴" + "┴".join("─" * 12 for _ in x_pts) + "┘")
+    print(f"\n  Nodo incógnito: x_{idx_k} = {x_pts[idx_k]}  →  hallar y = k\n")
+
+    # Construir polinomio sin el nodo k
+    x_otros = np.array([x_pts[i] for i in range(len(x_pts)) if i != idx_k])
+    y_otros = np.array([y_pts[i] for i in range(len(y_pts)) if i != idx_k])
+
+    print("─" * 80)
+    print(" PASO 1 — CONSTRUCCIÓN DEL POLINOMIO LAGRANGE CON LOS OTROS NODOS")
+    print("─" * 80)
+    polinomio = lagrange(x_otros, y_otros, x_eval=None, funcion_exacta=None)
+
+    # Hallar k
+    k_val = float(polinomio(x_pts[idx_k]))
+    print("\n" + "─" * 80)
+    print(f" PASO 2 — EVALUACIÓN EN EL NODO INCÓGNITO")
+    print("─" * 80)
+    print(f"\n  k = P({x_pts[idx_k]}) = {k_val:.6f}")
+
+    # Construir polinomio FINAL con todos los puntos (incluyendo k hallado)
+    y_completo = list(y_pts)
+    y_completo[idx_k] = k_val
+    print(f"\n  Tabla COMPLETA (con k = {k_val:.4f}):")
+    fmt_x = [f"{float(v):g}" for v in x_pts]
+    fmt_y = [f"{float(v):g}" for v in y_completo]
+    print(f"  ┌{'─'*8}┬" + "┬".join("─" * 10 for _ in x_pts) + "┐")
+    print(f"  │ {'x':<6} │ " + " │ ".join(f"{v:<8}" for v in fmt_x) + " │")
+    print(f"  │ {'y':<6} │ " + " │ ".join(f"{v:<8}" for v in fmt_y) + " │")
+    print(f"  └{'─'*8}┴" + "┴".join("─" * 10 for _ in x_pts) + "┘")
+
+    poly_final = np.poly1d([0.0])
+    for i in range(len(x_pts)):
+        li = np.poly1d([1.0])
+        for j in range(len(x_pts)):
+            if i != j:
+                li *= np.poly1d([1.0, -x_pts[j]]) / (x_pts[i] - x_pts[j])
+        poly_final += li * y_completo[i]
+
+    print(f"\n  Polinomio final:")
+    print(f"  P(x) = {_formato_potencia(poly_final)}")
+
+    # PASO 3 — DF central
+    if h_df is None:
+        h_df = 0.5
+    print("\n" + "─" * 80)
+    print(f" PASO 3 — DIFERENCIAS FINITAS CENTRALES EN x = {x_eval_df}  (h = {h_df})")
+    print("─" * 80)
+
+    p_mas = float(poly_final(x_eval_df + h_df))
+    p_men = float(poly_final(x_eval_df - h_df))
+    p_act = float(poly_final(x_eval_df))
+
+    print(f"\n  Tabla generada por el polinomio (alrededor de x = {x_eval_df}):")
+    print(f"  ┌{'─'*8}┬{'─'*16}┬{'─'*16}┬{'─'*16}┐")
+    print(f"  │ {'x':<6} │ {x_eval_df - h_df:<14} │ {x_eval_df:<14} │ {x_eval_df + h_df:<14} │")
+    print(f"  │ {'P(x)':<6} │ {p_men:<14.6f} │ {p_act:<14.6f} │ {p_mas:<14.6f} │")
+    print(f"  └{'─'*8}┴{'─'*16}┴{'─'*16}┴{'─'*16}┘")
+
+    df_central = (p_mas - p_men) / (2 * h_df)
+    print(f"\n  Fórmula DF central:  f'(x) ≈ [f(x+h) - f(x-h)] / (2h)")
+    print(f"  Sustitución:         f'({x_eval_df}) ≈ [{p_mas:.6f} - {p_men:.6f}] / (2·{h_df})")
+    print(f"  Resultado:           f'({x_eval_df}) ≈ {df_central:.6f}")
+
+    # PASO 4 — Derivada analítica
+    print("\n" + "─" * 80)
+    print(f" PASO 4 — DERIVADA ANALÍTICA DEL POLINOMIO (verificación)")
+    print("─" * 80)
+    deriv_poly = poly_final.deriv()
+    print(f"\n  P'(x) = {_formato_potencia(deriv_poly)}")
+    df_exacta = float(deriv_poly(x_eval_df))
+    print(f"  P'({x_eval_df}) = {df_exacta:.6f}")
+
+    err = abs(df_central - df_exacta)
+    print(f"\n  Error |DF central - exacta| = {err:.2e}")
+
+    # Gráfico
+    margen = (max(x_pts) - min(x_pts)) * 0.2
+    x_curva = np.linspace(min(x_pts) - margen, max(x_pts) + margen, 400)
+    y_curva = poly_final(x_curva)
+    plt.figure(figsize=(9, 6))
+    plt.plot(x_curva, y_curva, color='#2563eb', linewidth=2, label='P(x) Lagrange')
+    plt.scatter([x_pts[i] for i in range(len(x_pts)) if i != idx_k],
+                [y_pts[i] for i in range(len(x_pts)) if i != idx_k],
+                color='#111827', s=80, zorder=5, label='Nodos conocidos')
+    plt.scatter([x_pts[idx_k]], [k_val], color='#dc2626', s=120, zorder=6,
+                marker='D', label=f'k = {k_val:.4f}')
+    plt.scatter([x_eval_df], [poly_final(x_eval_df)], color='#16a34a', s=120, zorder=6,
+                marker='*', label=f"P({x_eval_df}) — punto donde f'≈{df_central:.4f}")
+    plt.axhline(0, color='#9ca3af', linewidth=0.8)
+    plt.title('Punto 2 — Lagrange + nodo incógnito')
+    plt.xlabel('x')
+    plt.ylabel('y')
+    plt.grid(True, linestyle='--', alpha=0.5)
+    plt.legend()
+
+    print("\n" + "█" * 80 + "\n")
+    return {'k': k_val, 'df_central': df_central, 'df_exacta': df_exacta, 'poly': poly_final}
+
+
+# ═══════════════════════════════════════════════════════════
+#  PUNTO 4a — INTEGRAL DOBLE ANALÍTICA PASO A PASO
+# ═══════════════════════════════════════════════════════════
+
+def _explicar_integral(expr, var, indent='    '):
+    """
+    Genera una lista de líneas explicando paso a paso cómo se integra una expresión.
+    Usa sympy.integrals.manualintegrate.integral_steps para identificar la regla aplicada.
+    """
+    from sympy.integrals.manualintegrate import integral_steps
+    try:
+        step = integral_steps(expr, var)
+    except Exception:
+        return [f"{indent}∫ {pretty(expr)} d{var} = {pretty(sp.integrate(expr, var))}"]
+
+    return _format_step(step, var, indent)
+
+
+def _format_step(step, var, indent):
+    t = type(step).__name__
+    out = []
+    sub_indent = indent + '  '
+
+    if t == 'ConstantRule':
+        c = step.constant
+        out.append(f"{indent}• Integral de una constante:  ∫ {pretty(c)} d{var} = {pretty(c*var)}")
+
+    elif t == 'PowerRule':
+        n = step.exp
+        if n == -1:
+            out.append(f"{indent}• Caso especial (n = -1):  ∫ {var}⁻¹ d{var} = ln|{var}|")
+        else:
+            out.append(f"{indent}• Regla de la potencia:  ∫ {var}ⁿ d{var} = {var}ⁿ⁺¹/(n+1)")
+            out.append(f"{indent}  Con n = {pretty(n)}:  ∫ {pretty(var**n)} d{var} = {pretty(var**(n+1))}/{pretty(n+1)} = {pretty(step.context if hasattr(step,'context') else var**n)}")
+
+    elif t == 'ExpRule':
+        var_show = 'u' if str(var).startswith('_u') else str(var)
+        out.append(f"{indent}• Regla de la exponencial:  ∫ e^{var_show} d{var_show} = e^{var_show}")
+
+    elif t == 'LogRule':
+        out.append(f"{indent}• Regla del logaritmo:  ∫ 1/{var} d{var} = ln|{var}|")
+
+    elif t == 'TrigRule':
+        fname = getattr(step, 'func', None)
+        nombres = {'sin': 'seno', 'cos': 'coseno', 'tan': 'tangente'}
+        nm = nombres.get(getattr(fname, '__name__', '') if fname else '', 'trigonométrica')
+        formulas = {
+            'sin': f'∫ sin({var}) d{var} = -cos({var})',
+            'cos': f'∫ cos({var}) d{var} = sin({var})',
+            'tan': f'∫ tan({var}) d{var} = -ln|cos({var})|',
+        }
+        nm_clave = getattr(fname, '__name__', '') if fname else ''
+        out.append(f"{indent}• Integral del {nm}:  {formulas.get(nm_clave, '∫ trig')}")
+
+    elif t == 'ConstantTimesRule':
+        c = step.constant
+        other = getattr(step, 'other', None)
+        var_show = 'u' if str(var).startswith('_u') else str(var)
+        out.append(f"{indent}• {pretty(c)} es constante respecto de {var_show}, sale fuera de la integral:")
+        if other is not None:
+            out.append(f"{indent}  ∫ {pretty(step.integrand)} d{var_show} = {pretty(c)} · ∫ {pretty(other)} d{var_show}")
+        else:
+            out.append(f"{indent}  ∫ {pretty(step.integrand)} d{var_show} = {pretty(c)} · ∫ f({var_show}) d{var_show}")
+        out += _format_step(step.substep, var, sub_indent)
+
+    elif t == 'AddRule':
+        out.append(f"{indent}• Linealidad de la integral:  ∫ [f + g] d{var} = ∫ f d{var} + ∫ g d{var}")
+        for s in step.substeps:
+            out.append(f"{indent}  ── Término:")
+            out += _format_step(s, var, sub_indent)
+
+    elif t == 'URule':
+        u_func = step.u_func
+        u_expr = u_func(var) if callable(u_func) else u_func
+        du = sp.diff(u_expr, var)
+        var_show = 'u' if str(var).startswith('_u') else str(var)
+        out.append(f"{indent}• Aplicamos sustitución u:  u = {pretty(u_expr)}  →  du = {pretty(du)} d{var_show}")
+        out.append(f"{indent}  Reescribimos en términos de u y resolvemos:")
+        # Pasar 'u' como var visible; el substep sigue usando step.u_var internamente
+        out += _format_step(step.substep, step.u_var, sub_indent)
+
+    elif t == 'PartsRule':
+        u, dv = step.u, step.dv
+        out.append(f"{indent}• Integración por partes:  ∫ u dv = u·v - ∫ v du")
+        out.append(f"{indent}  Elegimos u = {pretty(u)}  →  du = {pretty(sp.diff(u, var))} d{var}")
+        out.append(f"{indent}  Y      dv = {pretty(dv)} d{var}")
+
+    elif t == 'AlternativeRule':
+        # Sympy ofrece múltiples caminos — tomamos el primero que es típicamente el más natural
+        if step.alternatives:
+            out += _format_step(step.alternatives[0], var, indent)
+        else:
+            integrand = getattr(step, 'integrand', var)
+            out.append(f"{indent}• Resultado: {pretty(sp.integrate(integrand, var))}")
+
+    elif t == 'DontKnowRule':
+        integrand = getattr(step, 'integrand', var)
+        try:
+            res = sp.integrate(integrand, var)
+            out.append(f"{indent}• Integral directa:  ∫ {pretty(integrand)} d{var} = {pretty(res)}")
+        except Exception:
+            out.append(f"{indent}• (regla no descrita)")
+
+    else:
+        # Fallback genérico: recurrir a sp.integrate sobre el integrando
+        try:
+            integrand = getattr(step, 'integrand', None) or getattr(step, 'context', None)
+            target_var = getattr(step, 'variable', var)
+            if integrand is not None:
+                res = sp.integrate(integrand, target_var)
+                out.append(f"{indent}• {t}:  ∫ {pretty(integrand)} d{target_var} = {pretty(res)}")
+        except Exception:
+            pass
+
+    return out
+
+
+def integral_doble_analitica(f_str, var_x='x', var_y='y',
+                             a=None, b=None, c=None, d=None):
+    """
+    Resuelve I = ∫_a^b ∫_c^d f(x,y) dy dx con desarrollo paso a paso REAL:
+    factorización, sustituciones, regla de la potencia, etc.
+    """
+    x = sp.Symbol(var_x)
+    y = sp.Symbol(var_y)
+    f_sym = sp.sympify(f_str)
+    a_s, b_s, c_s, d_s = [sp.sympify(v) for v in (a, b, c, d)]
+
+    print("█" * 80)
+    print(" PUNTO 4a — INTEGRAL DOBLE: DESARROLLO ANALÍTICO PASO A PASO")
+    print("█" * 80)
+    print(f"\n  Integral a resolver:")
+    print(f"    I = ∫({a_s}→{b_s}) ∫({c_s}→{d_s}) {pretty(f_sym)}  d{var_y} d{var_x}")
+    print(f"\n  Estrategia: integrar primero respecto de {var_y} (tratando {var_x} como constante),")
+    print(f"  obtenemos g({var_x}); después integramos g({var_x}) respecto de {var_x}.")
+
+    # ═══════════════ PASO 1 — Integramos respecto de y ═══════════════
+    print("\n" + "═" * 80)
+    print(f" PASO 1 — INTEGRAL INTERNA:  ∫({c_s}→{d_s}) {pretty(f_sym)} d{var_y}")
+    print("═" * 80)
+
+    # Mostrar factorización si aplica
+    f_collected = sp.collect(f_sym, sp.exp(sp.Wild('w'))) if f_sym.has(sp.exp) else f_sym
+    factored = _factorizar_respecto_de(f_sym, x, y)
+    if factored is not None:
+        cte_x, parte_y = factored
+        print(f"\n  [a] Factorizamos para separar lo que depende de {var_y}:")
+        print(f"      {pretty(f_sym)} = {pretty(cte_x)} · {pretty(parte_y)}")
+        print(f"      ({pretty(cte_x)} no depende de {var_y}, sale fuera de la integral)")
+        print(f"\n  [b] Reescribimos la integral:")
+        print(f"      ∫ {pretty(f_sym)} d{var_y} = {pretty(cte_x)} · ∫ {pretty(parte_y)} d{var_y}")
+        print(f"\n  [c] Resolvemos ∫ {pretty(parte_y)} d{var_y} :")
+        for line in _explicar_integral(parte_y, y, '      '):
+            print(line)
+    else:
+        print(f"\n  [a] Resolvemos ∫ {pretty(f_sym)} d{var_y} directamente:")
+        for line in _explicar_integral(f_sym, y, '      '):
+            print(line)
+
+    F_y = sp.integrate(f_sym, y)
+    F_y_simpl = sp.simplify(F_y)
+    print(f"\n  → Antiderivada:  F({var_x},{var_y}) = {pretty(F_y_simpl)}")
+
+    F_y_d = sp.simplify(F_y.subs(y, d_s))
+    F_y_c = sp.simplify(F_y.subs(y, c_s))
+    g_x = sp.simplify(F_y_d - F_y_c)
+
+    print(f"\n  [d] Aplicamos regla de Barrow (evaluamos entre {var_y}={c_s} y {var_y}={d_s}):")
+    print(f"      F({var_x}, {d_s}) = {pretty(F_y_d)}")
+    print(f"      F({var_x}, {c_s}) = {pretty(F_y_c)}")
+    print(f"\n      g({var_x}) = F({var_x},{d_s}) - F({var_x},{c_s})")
+    print(f"      g({var_x}) = ({pretty(F_y_d)}) - ({pretty(F_y_c)})")
+    print(f"      g({var_x}) = {pretty(g_x)}")
+
+    # ═══════════════ PASO 2 — Integramos respecto de x ═══════════════
+    print("\n" + "═" * 80)
+    print(f" PASO 2 — INTEGRAL EXTERNA:  ∫({a_s}→{b_s}) g({var_x}) d{var_x}")
+    print("═" * 80)
+
+    print(f"\n  Tenemos:  g({var_x}) = {pretty(g_x)}")
+    print(f"\n  [a] Resolvemos ∫ g({var_x}) d{var_x}:")
+    for line in _explicar_integral(g_x, x, '      '):
+        print(line)
+
+    G_x = sp.integrate(g_x, x)
+    G_x_simpl = sp.simplify(G_x)
+    print(f"\n  → Antiderivada:  G({var_x}) = {pretty(G_x_simpl)}")
+
+    G_b = sp.simplify(G_x.subs(x, b_s))
+    G_a = sp.simplify(G_x.subs(x, a_s))
+    I_exacto = sp.simplify(G_b - G_a)
+
+    print(f"\n  [b] Aplicamos regla de Barrow (evaluamos entre {var_x}={a_s} y {var_x}={b_s}):")
+    print(f"      G({b_s}) = {pretty(G_b)}")
+    print(f"      G({a_s}) = {pretty(G_a)}")
+    print(f"\n      I = G({b_s}) - G({a_s})")
+    print(f"      I = ({pretty(G_b)}) - ({pretty(G_a)})")
+    print(f"      I = {pretty(I_exacto)}")
+
+    I_num = float(I_exacto.evalf())
+    print(f"\n" + "═" * 80)
+    print(f" RESULTADO EXACTO:    I = {pretty(I_exacto)}")
+    print(f" RESULTADO NUMÉRICO:  I ≈ {I_num:.10f}")
+    print("═" * 80 + "\n")
+
+    return {'I_simbolico': str(I_exacto), 'I_numerico': I_num}
+
+
+def _factorizar_respecto_de(expr, var_constante, var_integracion):
+    """
+    Si expr se puede factorizar como (parte que depende solo de var_constante) · (parte que depende solo de var_integracion),
+    devuelve (cte_x, parte_y). Si no, devuelve None.
+    Funciona para casos típicos: e^(ax+by), x^n · y^m, x · sin(y), etc.
+    """
+    expr = sp.expand(expr)
+    # Caso 1: producto puro
+    if isinstance(expr, sp.Mul):
+        cte = sp.Integer(1)
+        parte = sp.Integer(1)
+        for arg in expr.args:
+            if not arg.has(var_integracion):
+                cte *= arg
+            elif not arg.has(var_constante):
+                parte *= arg
+            else:
+                # término con ambas variables — intentar factorizar exponenciales
+                if isinstance(arg, sp.exp):
+                    inner = arg.args[0]
+                    if inner.is_Add:
+                        c_part = sp.Integer(0)
+                        p_part = sp.Integer(0)
+                        for t in inner.args:
+                            if not t.has(var_integracion):
+                                c_part += t
+                            elif not t.has(var_constante):
+                                p_part += t
+                            else:
+                                return None
+                        cte *= sp.exp(c_part)
+                        parte *= sp.exp(p_part)
+                        continue
+                return None
+        if cte != 1 and parte != 1 and cte != expr:
+            return (cte, parte)
+        return None
+    # Caso 2: e^(ax+by)
+    if isinstance(expr, sp.exp):
+        inner = expr.args[0]
+        if inner.is_Add:
+            c_part = sp.Integer(0)
+            p_part = sp.Integer(0)
+            for t in inner.args:
+                if not t.has(var_integracion):
+                    c_part += t
+                elif not t.has(var_constante):
+                    p_part += t
+                else:
+                    return None
+            if c_part != 0 and p_part != 0:
+                return (sp.exp(c_part), sp.exp(p_part))
+    return None
+
+
+# ═══════════════════════════════════════════════════════════
+#  PUNTO 4b — DEMOSTRACIÓN ERROR ∝ 1/√n
+# ═══════════════════════════════════════════════════════════
+
+def demostracion_error_montecarlo_doble(funcion, a, b, c, d, n_inicial,
+                                        seed=0, nivel_confianza=95):
+    """Corre Monte Carlo doble con n y 4n, demuestra que el error se reduce a la mitad."""
+    print("█" * 80)
+    print(" PUNTO 4b — DEMOSTRACIÓN: error ∝ 1/√n  (reducir error a la mitad ⇒ n×4)")
+    print("█" * 80)
+
+    # 1) Demostración matemática
+    print("\n" + "─" * 80)
+    print(" PARTE 1 — DEMOSTRACIÓN MATEMÁTICA")
+    print("─" * 80)
+    print("""
+  El error estándar del estimador de Monte Carlo es:
+
+        EE = (V) · (s / √n)
+
+  donde V es el volumen del dominio y s es el desvío muestral.
+
+  Para REDUCIR el error a la mitad necesitamos que:
+
+        EE_nuevo = EE / 2
+
+        (V) · (s / √n_nuevo) = ½ · (V) · (s / √n)
+
+        1 / √n_nuevo = 1 / (2 √n)
+
+        √n_nuevo = 2 √n
+
+        n_nuevo = 4 · n              ◄── Hay que CUADRUPLICAR la muestra
+
+  Conclusión: El error decae como 1/√n. Para bajar el error a la mitad, n × 4.
+""")
+
+    # 2) Simulación con n y 4n
+    n_nuevo = 4 * n_inicial
+    print("─" * 80)
+    print(f" PARTE 2 — SIMULACIÓN CON n = {n_inicial}")
+    print("─" * 80)
+    sim1 = SimuladorMontecarlo(semilla=seed)
+    res1 = sim1.estimar_doble_con_n_fijo_detallado(funcion, a, b, c, d,
+                                                   n=n_inicial, nivel_confianza=nivel_confianza)
+
+    print("─" * 80)
+    print(f" PARTE 3 — SIMULACIÓN CON n_nuevo = 4·n = {n_nuevo}")
+    print("─" * 80)
+    sim2 = SimuladorMontecarlo(semilla=seed)
+    res2 = sim2.estimar_doble_con_n_fijo_detallado(funcion, a, b, c, d,
+                                                   n=n_nuevo, nivel_confianza=nivel_confianza)
+
+    # 3) Comparación
+    print("─" * 80)
+    print(" PARTE 4 — COMPARACIÓN DE ERRORES")
+    print("─" * 80)
+    e1 = res1['error_margen']
+    e2 = res2['error_margen']
+    ratio = e1 / e2 if e2 != 0 else float('inf')
+    print(f"\n┌{'─'*16}┬{'─'*14}┬{'─'*18}┬{'─'*18}┐")
+    print(f"│ {'Muestra':<14} │ {'n':<12} │ {'Error margen':<16} │ {'Volumen':<16} │")
+    print(f"├{'─'*16}┼{'─'*14}┼{'─'*18}┼{'─'*18}┤")
+    print(f"│ {'Original':<14} │ {n_inicial:<12} │ {e1:<16.6f} │ {res1['volumen']:<16.6f} │")
+    print(f"│ {'Nueva (n×4)':<14} │ {n_nuevo:<12} │ {e2:<16.6f} │ {res2['volumen']:<16.6f} │")
+    print(f"└{'─'*16}┴{'─'*14}┴{'─'*18}┴{'─'*18}┘")
+    print(f"\n  Ratio E_original / E_nuevo = {e1:.6f} / {e2:.6f} = {ratio:.4f}")
+    print(f"  Ratio teórico esperado = 2 (porque n se multiplicó por 4)")
+    if abs(ratio - 2) < 0.3:
+        print(f"  ✅ CONFIRMADO: el error se redujo aproximadamente a la mitad.")
+    else:
+        print(f"  ⚠️ El ratio difiere algo del valor teórico (2). Esto es normal por")
+        print(f"     la variabilidad estadística inherente al Monte Carlo.")
+
+    print("\n" + "█" * 80 + "\n")
+    return {'n1': n_inicial, 'n2': n_nuevo, 'e1': e1, 'e2': e2, 'ratio': ratio}
+
+
+# ═══════════════════════════════════════════════════════════
+#  PUNTO 5 — EDO: EULER + RUNGE-KUTTA 4
+# ═══════════════════════════════════════════════════════════
+
+def _explicar_resolucion_edo(f_sym, x, y_var, x0, y0, sol_final, var_x, var_y):
+    """
+    Detecta el tipo de EDO dy/dx = f(x, y) y muestra el desarrollo paso a paso.
+    Soporta: separable (autónoma o producto), lineal de 1er orden (factor integrante).
+    Si no se identifica, muestra solo el resultado.
+    """
+    print("\n" + "═" * 80)
+    print(" SOLUCIÓN ANALÍTICA — DESARROLLO PASO A PASO")
+    print("═" * 80)
+
+    # Intento 1: ¿es lineal de primer orden?  dy/dx + P(x)·y = Q(x)
+    # Reescribo:   dy/dx = -P(x)·y + Q(x)  →  f = a(x,y)·y + b(x,y)
+    # Si f es polinomio de grado 1 en y con coefs solo en x, es lineal.
+    es_lineal = False
+    P, Q = None, None
+    try:
+        poly_y = sp.Poly(f_sym, y_var)
+        if poly_y.degree() == 1:
+            coefs = poly_y.all_coeffs()  # [coef_y1, coef_y0]
+            coef_y = coefs[0]
+            coef_indep = coefs[1] if len(coefs) > 1 else sp.Integer(0)
+            # Ambos deben depender solo de x (no de y)
+            if not coef_y.has(y_var) and not coef_indep.has(y_var):
+                P = -coef_y       # porque f = -P·y + Q  →  coef_y = -P
+                Q = coef_indep
+                es_lineal = True
+    except sp.PolynomialError:
+        pass
+
+    if es_lineal:
+        _resolver_lineal_1er_orden(P, Q, x, x0, y0, sol_final, var_x, var_y)
+        return
+
+    # Intento 2: ¿es separable?  dy/dx = g(x) · h(y)
+    es_separable = False
+    g_x, h_y = None, None
+    try:
+        f_factored = sp.factor(f_sym)
+        if isinstance(f_factored, sp.Mul):
+            args = f_factored.args
+            cte_x = sp.Integer(1)
+            parte_y = sp.Integer(1)
+            ok = True
+            for arg in args:
+                if not arg.has(y_var):
+                    cte_x *= arg
+                elif not arg.has(x):
+                    parte_y *= arg
+                else:
+                    ok = False
+                    break
+            if ok and cte_x != 1 and parte_y != 1:
+                g_x, h_y = cte_x, parte_y
+                es_separable = True
+        # Caso autónomo: f depende sólo de y (g(x) = 1)
+        if not es_separable and not f_sym.has(x):
+            g_x, h_y = sp.Integer(1), f_sym
+            es_separable = True
+        # Caso "solo de x": f depende sólo de x (h(y) = 1) → integración directa
+        if not es_separable and not f_sym.has(y_var):
+            g_x, h_y = f_sym, sp.Integer(1)
+            es_separable = True
+    except Exception:
+        pass
+
+    if es_separable:
+        _resolver_separable(g_x, h_y, x, y_var, x0, y0, sol_final, var_x, var_y)
+        return
+
+    # Fallback: solo mostrar el resultado
+    print(f"\n  (No identifico el tipo de EDO automáticamente; uso sympy.dsolve directo)")
+    print(f"\n  → Solución particular:  {var_y}({var_x}) = {pretty(sol_final)}")
+
+
+def _resolver_lineal_1er_orden(P, Q, x, x0, y0, sol_final, var_x, var_y):
+    """Desarrollo paso a paso para EDO lineal de 1er orden por factor integrante."""
+    print("\n  ► TIPO DE EDO: Lineal de primer orden")
+    print(f"\n     Forma estándar:  d{var_y}/d{var_x} + P({var_x})·{var_y} = Q({var_x})")
+    print(f"\n     Identificamos:")
+    print(f"       P({var_x}) = {pretty(P)}")
+    print(f"       Q({var_x}) = {pretty(Q)}")
+
+    print(f"\n  ► MÉTODO: Factor Integrante")
+    print(f"\n     Multiplicamos toda la ecuación por μ({var_x}) = e^(∫P({var_x}) d{var_x})")
+    print(f"     para que el lado izquierdo se vuelva la derivada de un producto.")
+
+    # PASO 1: calcular μ
+    int_P = sp.integrate(P, x)
+    mu = sp.exp(int_P)
+    mu_simpl = sp.simplify(mu)
+    print(f"\n  [PASO 1] Calcular el factor integrante μ({var_x}):")
+    print(f"           ∫ P({var_x}) d{var_x} = ∫ {pretty(P)} d{var_x} = {pretty(int_P)}")
+    print(f"           μ({var_x}) = e^({pretty(int_P)}) = {pretty(mu_simpl)}")
+
+    # PASO 2: multiplicar la ecuación
+    print(f"\n  [PASO 2] Multiplicamos la EDO por μ({var_x}):")
+    print(f"           {pretty(mu_simpl)} · d{var_y}/d{var_x} + {pretty(mu_simpl)}·{pretty(P)} · {var_y} = {pretty(mu_simpl)} · {pretty(Q)}")
+    print(f"\n     El lado izquierdo es exactamente la derivada del producto μ·{var_y}:")
+    print(f"           d/d{var_x} [ μ({var_x}) · {var_y} ] = {pretty(mu_simpl)} · {pretty(Q)}")
+
+    # PASO 3: integrar ambos lados
+    rhs_int = sp.integrate(mu * Q, x)
+    rhs_int_simpl = sp.simplify(rhs_int)
+    print(f"\n  [PASO 3] Integramos ambos lados respecto de {var_x}:")
+    print(f"           μ({var_x}) · {var_y} = ∫ {pretty(sp.simplify(mu*Q))} d{var_x} + C")
+    print(f"           {pretty(mu_simpl)} · {var_y} = {pretty(rhs_int_simpl)} + C")
+
+    # PASO 4: despejar y
+    sol_general = (rhs_int + sp.Symbol('C')) / mu
+    sol_general_simpl = sp.simplify(sol_general)
+    print(f"\n  [PASO 4] Despejamos {var_y}:")
+    print(f"           {var_y}({var_x}) = ({pretty(rhs_int_simpl)} + C) / {pretty(mu_simpl)}")
+    print(f"           {var_y}({var_x}) = {pretty(sol_general_simpl)}")
+    print(f"\n     ↑ Esta es la SOLUCIÓN GENERAL (familia de soluciones, una por cada C).")
+
+    # PASO 5: aplicar condición inicial
+    print(f"\n  [PASO 5] Aplicamos la condición inicial {var_y}({pretty(x0)}) = {pretty(y0)}:")
+    Cval = sp.solve(sol_general_simpl.subs(x, x0) - y0, sp.Symbol('C'))
+    if Cval:
+        Cval = Cval[0]
+        print(f"           {pretty(y0)} = {pretty(sol_general_simpl.subs(x, x0))}")
+        print(f"           Despejando: C = {pretty(Cval)}")
+        sol_part = sol_general_simpl.subs(sp.Symbol('C'), Cval)
+        sol_part = sp.simplify(sol_part)
+        print(f"\n  ► SOLUCIÓN PARTICULAR:")
+        print(f"           {var_y}({var_x}) = {pretty(sol_part)}")
+    else:
+        print(f"\n  ► SOLUCIÓN PARTICULAR (vía sympy):")
+        print(f"           {var_y}({var_x}) = {pretty(sol_final)}")
+
+
+def _resolver_separable(g_x, h_y, x, y_var, x0, y0, sol_final, var_x, var_y):
+    """Desarrollo paso a paso para EDO separable: dy/dx = g(x)·h(y)."""
+    print("\n  ► TIPO DE EDO: Separable")
+    print(f"\n     Forma:  d{var_y}/d{var_x} = g({var_x}) · h({var_y})")
+    print(f"\n     Identificamos:")
+    print(f"       g({var_x}) = {pretty(g_x)}")
+    print(f"       h({var_y}) = {pretty(h_y)}")
+
+    print(f"\n  ► MÉTODO: Separación de variables")
+    print(f"     Pasamos los {var_y} a un lado y los {var_x} al otro, y después integramos.")
+
+    # PASO 1: separar
+    print(f"\n  [PASO 1] Separamos las variables:")
+    if h_y == 1:
+        print(f"           d{var_y} = {pretty(g_x)} d{var_x}")
+    else:
+        print(f"           d{var_y} / h({var_y}) = g({var_x}) d{var_x}")
+        print(f"           d{var_y} / ({pretty(h_y)}) = {pretty(g_x)} d{var_x}")
+
+    # PASO 2: integrar
+    print(f"\n  [PASO 2] Integramos ambos lados:")
+    int_y = sp.integrate(1/h_y, y_var) if h_y != 1 else y_var
+    int_x = sp.integrate(g_x, x) if g_x != 1 else x
+    print(f"           ∫ 1/h({var_y}) d{var_y} = ∫ g({var_x}) d{var_x} + C")
+    print(f"           {pretty(int_y)} = {pretty(int_x)} + C")
+
+    # PASO 3: despejar y
+    eq = sp.Eq(int_y, int_x + sp.Symbol('C'))
+    print(f"\n  [PASO 3] Despejamos {var_y} (cuando es posible):")
+    try:
+        sol_general = sp.solve(eq, y_var)
+        if sol_general:
+            sol_g = sol_general[0]
+            print(f"           {var_y}({var_x}) = {pretty(sol_g)}")
+
+            # Aplicar CI
+            print(f"\n  [PASO 4] Aplicamos la condición {var_y}({pretty(x0)}) = {pretty(y0)}:")
+            Cval = sp.solve(sol_g.subs(x, x0) - y0, sp.Symbol('C'))
+            if Cval:
+                Cval = Cval[0]
+                print(f"           Despejando: C = {pretty(Cval)}")
+                sol_part = sp.simplify(sol_g.subs(sp.Symbol('C'), Cval))
+                print(f"\n  ► SOLUCIÓN PARTICULAR:")
+                print(f"           {var_y}({var_x}) = {pretty(sol_part)}")
+                return
+        # Si no se pudo despejar
+        print(f"           Forma implícita: {pretty(int_y)} = {pretty(int_x)} + C")
+        print(f"\n  ► SOLUCIÓN PARTICULAR (vía sympy):")
+        print(f"           {var_y}({var_x}) = {pretty(sol_final)}")
+    except Exception:
+        print(f"\n  ► SOLUCIÓN PARTICULAR (vía sympy):")
+        print(f"           {var_y}({var_x}) = {pretty(sol_final)}")
+
+
+def edo_euler_rk4(f_str, x0, y0, x_final, h, var_x='x', var_y='y',
+                  x_final_sym=None, h_sym=None, x0_sym=None, y0_sym=None):
+    """
+    Resuelve dy/dx = f(x, y) con condiciones iniciales y(x0) = y0.
+    Detecta el tipo de EDO (lineal 1er orden, separable) y aplica el método correspondiente.
+    Aplica Euler y Runge-Kutta 4 con paso h.
+    """
+    x = sp.Symbol(var_x)
+    y_var = sp.Symbol(var_y)
+    y = sp.Function(var_y)
+    f_sym = sp.sympify(f_str)
+    f_num = sp.lambdify((x, y_var), f_sym, 'numpy')
+
+    # Display strings para cabecera (usar símbolo si disponible)
+    xfin_show = x_final_sym if x_final_sym else f"{x_final}"
+    h_show = h_sym if h_sym else f"{h}"
+    x0_show = x0_sym if x0_sym is not None else f"{x0}"
+    y0_show = y0_sym if y0_sym is not None else f"{y0}"
+
+    # Versión simbólica de x0/y0 para la resolución analítica
+    x0_expr = sp.sympify(x0_sym) if x0_sym is not None else sp.sympify(x0)
+    y0_expr = sp.sympify(y0_sym) if y0_sym is not None else sp.sympify(y0)
+
+    print("█" * 80)
+    print(" PUNTO 5 — EDO  dy/dx = f(x, y)   |   EULER + RUNGE-KUTTA 4")
+    print("█" * 80)
+    print(f"\n  EDO:        d{var_y}/d{var_x} = {pretty(f_sym)}")
+    print(f"  Condición:  {var_y}({x0_show}) = {y0_show}")
+    print(f"  Intervalo:  [{x0_show}, {xfin_show}]")
+    print(f"  Paso:       h = {h_show}")
+
+    n_pasos = int(round((x_final - x0) / h))
+    xs = [x0 + i * h for i in range(n_pasos + 1)]
+
+    # --- SOLUCIÓN ANALÍTICA con desarrollo paso a paso ---
+    sol_analitica_func = None
+    sol_analitica_str = None
+    try:
+        ode = sp.Eq(y(x).diff(x), f_sym.subs(y_var, y(x)))
+        def _run_dsolve():
+            return sp.dsolve(ode, y(x), ics={y(x0_expr): y0_expr})
+        with concurrent.futures.ThreadPoolExecutor(max_workers=1) as _ex:
+            _fut = _ex.submit(_run_dsolve)
+            try:
+                sol = _fut.result(timeout=8)
+            except concurrent.futures.TimeoutError:
+                raise RuntimeError("dsolve excedió el tiempo límite (8 s)")
+        sol_analitica_str = pretty(sol.rhs)
+        sol_analitica_func = sp.lambdify(x, sol.rhs, 'numpy')
+
+        _explicar_resolucion_edo(f_sym, x, y_var, x0_expr, y0_expr, sol.rhs, var_x, var_y)
+    except Exception as e:
+        print("\n" + "─" * 80)
+        print(" SOLUCIÓN ANALÍTICA — no se pudo obtener forma cerrada")
+        print("─" * 80)
+        print(f"  Razón: {e}")
+        print(f"  Se usará una aproximación numérica de muy alta precisión como referencia.")
+
+    # --- Solución de referencia numérica (RK4 con paso muy fino) ---
+    if sol_analitica_func is None:
+        h_ref = h / 100
+        n_ref = int(round((x_final - x0) / h_ref))
+        x_ref = x0
+        y_ref = float(y0)
+        ref_dict = {round(x_ref, 12): y_ref}
+        for _ in range(n_ref):
+            k1 = f_num(x_ref, y_ref)
+            k2 = f_num(x_ref + h_ref/2, y_ref + h_ref*k1/2)
+            k3 = f_num(x_ref + h_ref/2, y_ref + h_ref*k2/2)
+            k4 = f_num(x_ref + h_ref, y_ref + h_ref*k3)
+            y_ref = y_ref + (h_ref/6) * (k1 + 2*k2 + 2*k3 + k4)
+            x_ref = x_ref + h_ref
+            ref_dict[round(x_ref, 12)] = y_ref
+
+        def sol_analitica_func(xv):
+            xv_arr = np.atleast_1d(xv).astype(float)
+            out = np.zeros_like(xv_arr, dtype=float)
+            for i, xx in enumerate(xv_arr):
+                key = min(ref_dict.keys(), key=lambda k: abs(k - xx))
+                out[i] = ref_dict[key]
+            return out if xv_arr.size > 1 else float(out[0])
+
+    # --- EULER ---
+    print("\n" + "═" * 80)
+    print(f" PARTE A) MÉTODO DE EULER  (h = {h})")
+    print("═" * 80)
+    print(f"\n  Fórmula:  y_{{i+1}} = y_i + h · f(x_i, y_i)")
+    print(f"\n  ┌{'─'*5}┬{'─'*14}┬{'─'*16}┬{'─'*16}┬{'─'*16}┐")
+    print(f"  │ {'i':<3} │ {'x_i':<12} │ {'y_i':<14} │ {'f(x_i, y_i)':<14} │ {'y_{i+1}':<14} │")
+    print(f"  ├{'─'*5}┼{'─'*14}┼{'─'*16}┼{'─'*16}┼{'─'*16}┤")
+    y_euler = [float(y0)]
+    yi = float(y0)
+    for i in range(n_pasos):
+        xi = xs[i]
+        fi = float(f_num(xi, yi))
+        y_next = yi + h * fi
+        print(f"  │ {i:<3} │ {xi:<12.6f} │ {yi:<14.6f} │ {fi:<14.6f} │ {y_next:<14.6f} │")
+        y_euler.append(y_next)
+        yi = y_next
+    print(f"  └{'─'*5}┴{'─'*14}┴{'─'*16}┴{'─'*16}┴{'─'*16}┘")
+
+    # --- RK4 ---
+    print("\n" + "═" * 80)
+    print(f" PARTE B) MÉTODO DE RUNGE-KUTTA 4  (h = {h})")
+    print("═" * 80)
+    print(f"\n  Fórmulas:")
+    print(f"    k1 = f(x_i, y_i)                          [pendiente extremo izquierdo]")
+    print(f"    k2 = f(x_i + h/2, y_i + h·k1/2)           [pendiente punto medio (1)]")
+    print(f"    k3 = f(x_i + h/2, y_i + h·k2/2)           [pendiente punto medio (2)]")
+    print(f"    k4 = f(x_i + h,   y_i + h·k3)             [pendiente extremo derecho]")
+    print(f"    y_{{i+1}} = y_i + (h/6)·(k1 + 2k2 + 2k3 + k4)")
+
+    print(f"\n  ┌{'─'*5}┬{'─'*12}┬{'─'*14}┬{'─'*12}┬{'─'*12}┬{'─'*12}┬{'─'*12}┬{'─'*14}┐")
+    print(f"  │ {'i':<3} │ {'x_i':<10} │ {'y_i':<12} │ {'k1':<10} │ {'k2':<10} │ {'k3':<10} │ {'k4':<10} │ {'y_{i+1}':<12} │")
+    print(f"  ├{'─'*5}┼{'─'*12}┼{'─'*14}┼{'─'*12}┼{'─'*12}┼{'─'*12}┼{'─'*12}┼{'─'*14}┤")
+    y_rk4 = [float(y0)]
+    yi = float(y0)
+    for i in range(n_pasos):
+        xi = xs[i]
+        k1 = float(f_num(xi, yi))
+        k2 = float(f_num(xi + h/2, yi + h*k1/2))
+        k3 = float(f_num(xi + h/2, yi + h*k2/2))
+        k4 = float(f_num(xi + h, yi + h*k3))
+        y_next = yi + (h/6) * (k1 + 2*k2 + 2*k3 + k4)
+        print(f"  │ {i:<3} │ {xi:<10.6f} │ {yi:<12.6f} │ {k1:<10.4f} │ {k2:<10.4f} │ {k3:<10.4f} │ {k4:<10.4f} │ {y_next:<12.6f} │")
+        y_rk4.append(y_next)
+        yi = y_next
+    print(f"  └{'─'*5}┴{'─'*12}┴{'─'*14}┴{'─'*12}┴{'─'*12}┴{'─'*12}┴{'─'*12}┴{'─'*14}┘")
+
+    # --- Comparación ---
+    print("\n" + "═" * 80)
+    print(" PARTE C) COMPARACIÓN  EULER  vs  RK4  vs  ANALÍTICA")
+    print("═" * 80)
+    print(f"\n  ┌{'─'*5}┬{'─'*12}┬{'─'*14}┬{'─'*14}┬{'─'*14}┬{'─'*14}┬{'─'*14}┐")
+    print(f"  │ {'i':<3} │ {'x_i':<10} │ {'y Euler':<12} │ {'y RK4':<12} │ {'y exacta':<12} │ {'Err Euler':<12} │ {'Err RK4':<12} │")
+    print(f"  ├{'─'*5}┼{'─'*12}┼{'─'*14}┼{'─'*14}┼{'─'*14}┼{'─'*14}┼{'─'*14}┤")
+    err_euler_max = 0.0
+    err_rk4_max = 0.0
+    for i, xi in enumerate(xs):
+        y_real = float(sol_analitica_func(xi))
+        e_eu = abs(y_euler[i] - y_real)
+        e_rk = abs(y_rk4[i] - y_real)
+        err_euler_max = max(err_euler_max, e_eu)
+        err_rk4_max = max(err_rk4_max, e_rk)
+        print(f"  │ {i:<3} │ {xi:<10.6f} │ {y_euler[i]:<12.6f} │ {y_rk4[i]:<12.6f} │ {y_real:<12.6f} │ {e_eu:<12.2e} │ {e_rk:<12.2e} │")
+    print(f"  └{'─'*5}┴{'─'*12}┴{'─'*14}┴{'─'*14}┴{'─'*14}┴{'─'*14}┴{'─'*14}┘")
+
+    print(f"\n  Error máximo Euler: {err_euler_max:.6e}")
+    print(f"  Error máximo RK4:   {err_rk4_max:.6e}")
+    print(f"  RK4 es ~{err_euler_max/err_rk4_max:.0f}× más preciso que Euler para este h.")
+
+    # --- Gráfico ---
+    x_fino = np.linspace(x0, x_final, 300)
+    y_real_fino = sol_analitica_func(x_fino)
+    plt.figure(figsize=(10, 6))
+    plt.plot(x_fino, y_real_fino, color='#16a34a', linewidth=2.5, label='Solución analítica')
+    plt.plot(xs, y_euler, 'o--', color='#dc2626', linewidth=1.5, markersize=8, label=f'Euler (h={h})')
+    plt.plot(xs, y_rk4, 's-', color='#2563eb', linewidth=1.5, markersize=7, label=f'RK4 (h={h})')
+    plt.title('Punto 5 — EDO: Euler vs RK4 vs Solución analítica')
+    plt.xlabel(var_x)
+    plt.ylabel(var_y)
+    plt.grid(True, linestyle='--', alpha=0.5)
+    plt.legend()
+
+    print("\n" + "█" * 80 + "\n")
+    return {
+        'xs': xs,
+        'y_euler': y_euler,
+        'y_rk4': y_rk4,
+        'y_final_euler': y_euler[-1],
+        'y_final_rk4': y_rk4[-1],
+        'err_euler_max': err_euler_max,
+        'err_rk4_max': err_rk4_max,
+        'analitica': sol_analitica_str,
+    }

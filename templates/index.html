@@ -4,6 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>SIMULADORv3000</title>
+  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.9/dist/katex.min.css" crossorigin="anonymous">
   <style>
     /* ═══════════════════════════════════════
        VARIABLES — dark pastel palette
@@ -344,15 +345,15 @@
       background: var(--code-bg);
       color: var(--code-text);
       font-family: 'Cascadia Code', 'Consolas', 'Courier New', monospace;
-      font-size: .8rem;
-      line-height: 1.6;
+      font-size: .87rem;
+      line-height: 1.68;
       padding: 16px 18px;
       border: 1px solid var(--border2);
       border-top: none;
       border-radius: 0 0 8px 8px;
       white-space: pre;
       overflow-x: auto;
-      max-height: 520px;
+      max-height: 700px;
       overflow-y: auto;
     }
 
@@ -378,47 +379,363 @@
     }
 
     /* ═══════════════════════════════════════
-       WELCOME
+       MATH PREVIEW
     ═══════════════════════════════════════ */
-    .welcome {
-      max-width: 680px;
-      padding: 10px 0;
+    .math-preview {
+      display: none;
+      padding: 6px 14px;
+      margin-top: 5px;
+      font-size: 1rem;
+      color: var(--teal);
+      background: rgba(61,157,160,.07);
+      border-left: 2px solid rgba(61,157,160,.45);
+      border-radius: 0 6px 6px 0;
+      overflow-x: auto;
     }
-    .welcome h1 {
-      font-size: 2rem;
-      font-weight: 800;
-      color: #dde6ff;
-      margin-bottom: 8px;
-    }
-    .welcome p {
-      color: var(--text2);
-      font-size: .9rem;
-      line-height: 1.6;
-      margin-bottom: 24px;
-    }
-    .method-grid {
-      display: grid;
-      grid-template-columns: repeat(auto-fill, minmax(170px, 1fr));
-      gap: 10px;
-    }
-    .method-chip {
+    .math-preview.visible { display: block; }
+    .math-preview .katex { color: var(--teal); }
+
+    /* ═══════════════════════════════════════
+       TERMINAL — SYNTAX COLORING
+    ═══════════════════════════════════════ */
+    pre.terminal .t-ok     { color: #4ade80; }
+    pre.terminal .t-err    { color: #f87171; }
+    pre.terminal .t-warn   { color: #fb923c; }
+    pre.terminal .t-accent { color: #67e8f9; }
+    pre.terminal .t-sep    { color: var(--text3); }
+    pre.terminal .t-hdr    { color: #a5b4fc; font-weight: 700; }
+    pre.terminal .t-key    { color: #fbbf24; }
+
+    /* ═══════════════════════════════════════
+       WELCOME — hero visual
+    ═══════════════════════════════════════ */
+    .welcome-hero {
+      position: relative;
       background: var(--card);
       border: 1px solid var(--border2);
-      border-radius: 9px;
-      padding: 14px 12px;
-      font-size: .83rem;
-      font-weight: 500;
-      color: var(--text);
+      border-radius: 16px;
+      overflow: hidden;
+      padding: 40px 36px 36px;
+      margin-bottom: 32px;
+    }
+    .hero-pattern {
+      position: absolute;
+      inset: 0;
+      font-size: 1.5rem;
+      color: rgba(91,142,217,.04);
+      line-height: 2.4;
+      letter-spacing: 1.6rem;
+      padding: 16px 24px;
+      pointer-events: none;
+      user-select: none;
+      overflow: hidden;
+      z-index: 0;
+    }
+    .hero-content { position: relative; z-index: 1; }
+    .hero-badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      background: rgba(196,128,77,.13);
+      border: 1px solid rgba(196,128,77,.32);
+      color: #e8a060;
+      font-size: .72rem;
+      font-weight: 700;
+      letter-spacing: .5px;
+      padding: 5px 13px;
+      border-radius: 20px;
+      margin-bottom: 20px;
+    }
+    .hero-badge-dot {
+      width: 6px; height: 6px;
+      border-radius: 50%;
+      background: #e8a060;
+      box-shadow: 0 0 6px #e8a060;
+      animation: badgePulse 2s infinite;
+      flex-shrink: 0;
+    }
+    @keyframes badgePulse {
+      0%, 100% { opacity: 1; }
+      50%       { opacity: .35; }
+    }
+    .welcome-hero h1 {
+      font-size: 3rem;
+      font-weight: 900;
+      color: #dde6ff;
+      letter-spacing: -2px;
+      line-height: 1;
+      margin-bottom: 10px;
+    }
+    .welcome-hero h1 .h1-accent { color: var(--accent); }
+    .hero-sub {
+      font-size: .72rem;
+      color: var(--text2);
+      letter-spacing: .8px;
+      margin-bottom: 16px;
+      text-transform: uppercase;
+      font-weight: 600;
+    }
+    .welcome-hero p {
+      color: var(--text2);
+      font-size: .88rem;
+      line-height: 1.7;
+      margin-bottom: 26px;
+      max-width: 480px;
+    }
+    .hero-stats {
+      display: flex;
+      align-items: center;
+      gap: 0;
+      margin-bottom: 28px;
+    }
+    .hero-stat { padding: 0 22px 0 0; }
+    .hero-stat:first-child { padding-left: 0; }
+    .hero-stat-divider {
+      width: 1px;
+      height: 28px;
+      background: var(--border2);
+      margin-right: 22px;
+      flex-shrink: 0;
+    }
+    .hero-stat-num {
+      font-size: 1.6rem;
+      font-weight: 800;
+      color: #dde6ff;
+      line-height: 1;
+      margin-bottom: 3px;
+    }
+    .hero-stat-lbl {
+      font-size: .63rem;
+      color: var(--text2);
+      text-transform: uppercase;
+      letter-spacing: .5px;
+    }
+    .hero-actions { display: flex; align-items: center; gap: 10px; }
+    .hero-calc-btn {
+      display: inline-flex;
+      align-items: center;
+      gap: 7px;
+      background: rgba(143,114,200,.12);
+      border: 1px solid rgba(143,114,200,.3);
+      color: #c4b0f0;
+      border-radius: 8px;
+      padding: 8px 16px;
+      font-size: .82rem;
+      font-weight: 600;
+      cursor: pointer;
+      transition: background .12s, border-color .12s;
+    }
+    .hero-calc-btn:hover { background: rgba(143,114,200,.22); border-color: rgba(143,114,200,.5); }
+    .hero-shortcut {
+      font-size: .72rem;
+      color: var(--text2);
+      background: var(--bg);
+      border: 1px solid var(--border);
+      border-radius: 5px;
+      padding: 4px 9px;
+      font-family: monospace;
+      letter-spacing: .3px;
+    }
+
+    /* ─── Section labels ─── */
+    .wc-section-lbl {
+      font-size: .62rem;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 1.1px;
+      color: var(--text3);
+      margin: 24px 0 10px;
+    }
+
+    /* ─── Modo Parcial cards ─── */
+    .parcial-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fill, minmax(300px, 1fr));
+      gap: 10px;
+      margin-bottom: 4px;
+    }
+    .parcial-card {
+      background: var(--card);
+      border: 1px solid var(--border2);
+      border-radius: 12px;
+      overflow: hidden;
+      cursor: pointer;
+      text-align: left;
+      transition: border-color .15s, box-shadow .15s, transform .12s;
+      display: flex;
+      flex-direction: column;
+      width: 100%;
+    }
+    .parcial-card:hover {
+      border-color: var(--border);
+      box-shadow: 0 8px 28px rgba(0,0,0,.28);
+      transform: translateY(-2px);
+    }
+    .parcial-card-accent { height: 3px; width: 100%; }
+    .parcial-card-inner {
+      padding: 16px 18px 14px;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+      flex: 1;
+    }
+    .parcial-card-top {
+      display: flex;
+      align-items: flex-start;
+      gap: 12px;
+    }
+    .parcial-num {
+      font-size: 1.55rem;
+      line-height: 1;
+      flex-shrink: 0;
+      margin-top: 1px;
+    }
+    .parcial-card-title {
+      font-size: .87rem;
+      font-weight: 700;
+      color: #dde6ff;
+      line-height: 1.35;
+    }
+    .parcial-desc {
+      font-size: .76rem;
+      color: var(--text2);
+      line-height: 1.5;
+    }
+    .parcial-when {
+      font-size: .73rem;
+      color: var(--text2);
+      line-height: 1.45;
+      background: var(--bg);
+      border-left: 2px solid var(--border);
+      padding: 7px 11px;
+      border-radius: 0 6px 6px 0;
+    }
+    .when-label {
+      display: block;
+      font-size: .6rem;
+      text-transform: uppercase;
+      letter-spacing: .7px;
+      color: var(--text3);
+      margin-bottom: 3px;
+      font-weight: 700;
+    }
+    .parcial-card-footer {
+      display: flex;
+      justify-content: flex-end;
+      padding: 0 16px 12px;
+    }
+    .parcial-arrow {
+      font-size: .85rem;
+      color: var(--text3);
+      transition: color .12s, transform .12s;
+    }
+    .parcial-card:hover .parcial-arrow { color: var(--accent); transform: translateX(3px); }
+
+    /* ─── Métodos individuales ─── */
+    .wc-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
+      gap: 7px;
+      max-width: 700px;
+      margin-bottom: 2px;
+    }
+    .wc-card {
+      background: var(--card);
+      border: 1px solid var(--border2);
+      border-radius: 10px;
+      padding: 12px 15px;
+      display: flex;
+      align-items: center;
+      gap: 12px;
       cursor: pointer;
       transition: background .12s, border-color .12s, transform .1s;
       text-align: left;
+      width: 100%;
     }
-    .method-chip:hover {
-      background: var(--card-hdr);
-      border-color: var(--border);
-      transform: translateY(-2px);
+    .wc-card:hover { background: var(--card-hdr); border-color: var(--border); transform: translateX(4px); }
+    .wc-card-icon {
+      width: 38px; height: 38px;
+      border-radius: 9px;
+      display: flex; align-items: center; justify-content: center;
+      font-size: 1.1rem;
+      flex-shrink: 0;
     }
-    .chip-icon { font-size: 1.3rem; display: block; margin-bottom: 6px; }
+    .wc-card-body { flex: 1; min-width: 0; }
+    .wc-card-title { font-size: .85rem; font-weight: 600; color: #dde6ff; margin-bottom: 2px; }
+    .wc-card-desc { font-size: .73rem; color: var(--text2); line-height: 1.4; }
+    .wc-card-arrow { color: var(--text3); font-size: 1.1rem; flex-shrink: 0; transition: color .12s, transform .12s; }
+    .wc-card:hover .wc-card-arrow { color: var(--accent); transform: translateX(2px); }
+
+    /* ═══════════════════════════════════════
+       CALC MODAL
+    ═══════════════════════════════════════ */
+    #calc-overlay {
+      position: fixed; inset: 0;
+      background: rgba(0,0,0,.6);
+      z-index: 600;
+      display: none; align-items: center; justify-content: center;
+      backdrop-filter: blur(3px);
+    }
+    #calc-overlay.open { display: flex; }
+    #calc-modal {
+      background: var(--panel);
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      width: min(560px, 93vw);
+      max-height: 88vh;
+      overflow-y: auto;
+      box-shadow: 0 28px 90px rgba(0,0,0,.55);
+      animation: modalIn .17s ease;
+    }
+    @keyframes modalIn { from { opacity:0; transform:scale(.95) translateY(-8px); } to { opacity:1; transform:none; } }
+    .cm-hdr {
+      padding: 17px 22px 13px;
+      border-bottom: 1px solid var(--border2);
+      display: flex; align-items: center; gap: 10px;
+    }
+    .cm-hdr h2 { font-size: 1rem; font-weight: 700; color: #dde6ff; flex: 1; }
+    .cm-badge {
+      font-size: .6rem;
+      background: rgba(143,114,200,.18);
+      color: #c4b0f0;
+      border: 1px solid rgba(143,114,200,.3);
+      padding: 2px 7px; border-radius: 4px;
+      font-family: monospace;
+    }
+    .cm-close {
+      background: none; border: none; color: var(--text2); cursor: pointer;
+      font-size: 1.2rem; padding: 3px 7px; border-radius: 5px; line-height: 1;
+      transition: background .1s, color .1s;
+    }
+    .cm-close:hover { background: rgba(196,93,93,.15); color: #f87171; }
+    .cm-body { padding: 20px 22px 26px; }
+    .cm-tabs {
+      display: flex; gap: 3px;
+      background: var(--bg); border-radius: 8px; padding: 4px;
+      margin-bottom: 20px;
+    }
+    .cm-tab {
+      flex: 1; padding: 7px 12px; border: none; background: none;
+      color: var(--text2); font-size: .82rem; font-weight: 600;
+      border-radius: 6px; cursor: pointer;
+      transition: background .12s, color .12s;
+    }
+    .cm-tab.active { background: var(--card-hdr); color: #dde6ff; }
+    .cm-result {
+      margin-top: 18px; border-radius: 9px;
+      border: 1px solid var(--border2); background: var(--bg);
+      padding: 14px 18px; display: none;
+    }
+    .cm-result.visible { display: block; }
+    .cm-result-row { display: flex; align-items: center; gap: 10px; margin-bottom: 8px; }
+    .cm-result-row:last-child { margin-bottom: 0; }
+    .cm-result-lbl {
+      font-size: .68rem; text-transform: uppercase; letter-spacing: .7px;
+      color: var(--text3); min-width: 70px; flex-shrink: 0;
+    }
+    .cm-result-math { font-size: 1.1rem; color: var(--accent); overflow-x: auto; flex: 1; }
+    .cm-result-math.cm-err { color: var(--red); font-size: .82rem; font-family: monospace; }
+    .cm-divider { border: none; border-top: 1px solid var(--border2); margin: 10px 0; }
 
     /* ═══════════════════════════════════════
        MATH KEYBOARD
@@ -431,7 +748,7 @@
       background: var(--mkb-bg);
       border-top: 1px solid var(--mkb-border);
       padding: 10px 18px 12px;
-      z-index: 200;
+      z-index: 700;
       transition: transform .2s ease;
     }
 
@@ -536,6 +853,59 @@
     }
 
     /* ═══════════════════════════════════════
+       CALC STEPS
+    ═══════════════════════════════════════ */
+    .cm-steps { margin-top: 16px; }
+    .cm-step {
+      padding: 9px 0;
+      border-bottom: 1px solid var(--border2);
+      display: flex;
+      gap: 12px;
+      align-items: flex-start;
+    }
+    .cm-step:last-child { border-bottom: none; }
+    .cm-step-num {
+      font-size: .65rem;
+      font-weight: 700;
+      color: var(--text3);
+      min-width: 18px;
+      padding-top: 2px;
+      flex-shrink: 0;
+    }
+    .cm-step-body { flex: 1; min-width: 0; }
+    .cm-step-titulo {
+      font-size: .72rem;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: .5px;
+      color: #a5b4fc;
+      margin-bottom: 4px;
+    }
+    .cm-step-titulo.t-result { color: #4ade80; }
+    .cm-step-titulo.t-sub    { color: var(--text2); font-weight: 400; text-transform: none; letter-spacing: 0; font-size: .75rem; }
+    .cm-step-math {
+      font-size: .95rem;
+      color: var(--text);
+      overflow-x: auto;
+    }
+    .cm-steps-hdr {
+      font-size: .65rem;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 1px;
+      color: var(--text3);
+      margin: 18px 0 8px;
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+    .cm-steps-hdr::after {
+      content: '';
+      flex: 1;
+      border-top: 1px solid var(--border2);
+    }
+
+    /* ═══════════════════════════════════════
        RESPONSIVE
     ═══════════════════════════════════════ */
     @media (max-width: 800px) {
@@ -560,6 +930,23 @@
     <button onclick="showPanel('welcome')" id="btn-welcome" class="active">
       <span class="nav-icon">⌂</span> Inicio
     </button>
+    <div class="nav-section">📚 Modo Parcial</div>
+    <button onclick="showPanel('p1')" id="btn-p1">
+      <span class="nav-icon">①</span> P1 · Bolzano + Steff + NR
+    </button>
+    <button onclick="showPanel('p2')" id="btn-p2">
+      <span class="nav-icon">②</span> P2 · Lagrange + DF
+    </button>
+    <button onclick="showPanel('p3')" id="btn-p3">
+      <span class="nav-icon">③</span> P3 · Newton-Cotes
+    </button>
+    <button onclick="showPanel('p4')" id="btn-p4">
+      <span class="nav-icon">④</span> P4 · Montecarlo doble
+    </button>
+    <button onclick="showPanel('p5')" id="btn-p5">
+      <span class="nav-icon">⑤</span> P5 · EDO Euler+RK4
+    </button>
+
     <div class="nav-section">Métodos</div>
     <button onclick="showPanel('aitken')" id="btn-aitken">
       <span class="nav-icon">⚡</span> Aitken-Steffensen
@@ -587,30 +974,186 @@
 
   <!-- BIENVENIDA -->
   <div class="panel active" id="panel-welcome">
-    <div class="welcome">
-      <h1>Simulador v3000 <span style="font-size:1.3rem">🧮</span></h1>
-      <p>Calculadora numérica paso a paso para Modelado y Simulación.<br>
-         Seleccioná un método del panel izquierdo o desde acá.</p>
-      <div class="method-grid">
-        <button class="method-chip" onclick="showPanel('aitken')">
-          <span class="chip-icon">⚡</span>Aitken-Steffensen
-        </button>
-        <button class="method-chip" onclick="showPanel('newton_raphson')">
-          <span class="chip-icon">∂</span>Newton-Raphson
-        </button>
-        <button class="method-chip" onclick="showPanel('lagrange')">
-          <span class="chip-icon">∿</span>Lagrange
-        </button>
-        <button class="method-chip" onclick="showPanel('dif_finitas')">
-          <span class="chip-icon">′</span>Diferencias Finitas
-        </button>
-        <button class="method-chip" onclick="showPanel('newton_cotes')">
-          <span class="chip-icon">∫</span>Newton-Cotes
-        </button>
-        <button class="method-chip" onclick="showPanel('montecarlo')">
-          <span class="chip-icon">◈</span>Montecarlo
-        </button>
+
+    <!-- HERO -->
+    <div class="welcome-hero">
+      <div class="hero-pattern" aria-hidden="true">∫ ∑ ∂ √ π λ μ σ ∞ Δ ε φ ≈ ∏ ∇ dy dx e^x ln cos sin tan ∫∫ Σ f′ f″ lim ℝ ∂²y ∂x² d²y dx² ≤ ≥ ∈ ∀ ∃ ∇² ∂f ∂y ∫ ∑ ∂ √ π λ μ σ ∞ Δ ε φ ≈ ∏ ∇ dy dx e^x ln cos sin tan ∫∫ Σ f′ f″ lim ℝ ∂²y ∂x² d²y dx²</div>
+      <div class="hero-content">
+        <div class="hero-badge">
+          <span class="hero-badge-dot"></span>
+          3 días para el parcial
+        </div>
+        <h1>SIMULADOR <span class="h1-accent">v3000</span></h1>
+        <div class="hero-sub">Modelado y Simulación · UTN</div>
+        <p>Calculadora numérica paso a paso.<br>
+           Cada output está listo para copiar y explicar en el examen.</p>
+        <div class="hero-stats">
+          <div class="hero-stat">
+            <div class="hero-stat-num">6</div>
+            <div class="hero-stat-lbl">Métodos</div>
+          </div>
+          <div class="hero-stat-divider"></div>
+          <div class="hero-stat">
+            <div class="hero-stat-num">15+</div>
+            <div class="hero-stat-lbl">Variantes</div>
+          </div>
+          <div class="hero-stat-divider"></div>
+          <div class="hero-stat">
+            <div class="hero-stat-num">∞</div>
+            <div class="hero-stat-lbl">Iteraciones</div>
+          </div>
+        </div>
+        <div class="hero-actions">
+          <button class="hero-calc-btn" onclick="openCalc()">⌨ Calculadora analítica</button>
+          <span class="hero-shortcut">Alt + C</span>
+        </div>
       </div>
+    </div>
+
+    <!-- MODO PARCIAL -->
+    <div class="wc-section-lbl" style="color:#c4804d;font-size:.65rem">📚 Modo Parcial — resolución completa por punto</div>
+    <div class="parcial-grid">
+
+      <button class="parcial-card" onclick="showPanel('p1')">
+        <div class="parcial-card-accent" style="background:linear-gradient(90deg,#5b8ed9,transparent)"></div>
+        <div class="parcial-card-inner">
+          <div class="parcial-card-top">
+            <div class="parcial-num" style="color:#5b8ed9">①</div>
+            <div class="parcial-card-title">Bolzano + Steffensen + Newton-Raphson</div>
+          </div>
+          <div class="parcial-desc">Demuestra Bolzano, corre los dos métodos y genera tabla comparativa final.</div>
+          <div class="parcial-when">
+            <span class="when-label">Usar cuando</span>
+            te dan f(x) e intervalo [a,b] — g(x) se calcula automáticamente
+          </div>
+        </div>
+        <div class="parcial-card-footer"><span class="parcial-arrow">→</span></div>
+      </button>
+
+      <button class="parcial-card" onclick="showPanel('p2')">
+        <div class="parcial-card-accent" style="background:linear-gradient(90deg,#8f72c8,transparent)"></div>
+        <div class="parcial-card-inner">
+          <div class="parcial-card-top">
+            <div class="parcial-num" style="color:#8f72c8">②</div>
+            <div class="parcial-card-title">Lagrange + nodo incógnito + Diferencias Finitas</div>
+          </div>
+          <div class="parcial-desc">Halla el nodo faltante k, reconstruye el polinomio y deriva por DF central.</div>
+          <div class="parcial-when">
+            <span class="when-label">Usar cuando</span>
+            te dan tabla de puntos con un valor desconocido y pedido de derivada
+          </div>
+        </div>
+        <div class="parcial-card-footer"><span class="parcial-arrow">→</span></div>
+      </button>
+
+      <button class="parcial-card" onclick="showPanel('p3')">
+        <div class="parcial-card-accent" style="background:linear-gradient(90deg,#c4804d,transparent)"></div>
+        <div class="parcial-card-inner">
+          <div class="parcial-card-top">
+            <div class="parcial-num" style="color:#c4804d">③</div>
+            <div class="parcial-card-title">Newton-Cotes — Trapecio + Simpson 1/3</div>
+          </div>
+          <div class="parcial-desc">Integración numérica con selección automática de método y error de truncamiento.</div>
+          <div class="parcial-when">
+            <span class="when-label">Usar cuando</span>
+            te piden integrar f(x) en [a,b] con n subintervalos
+          </div>
+        </div>
+        <div class="parcial-card-footer"><span class="parcial-arrow">→</span></div>
+      </button>
+
+      <button class="parcial-card" onclick="showPanel('p4')">
+        <div class="parcial-card-accent" style="background:linear-gradient(90deg,#c45d5d,transparent)"></div>
+        <div class="parcial-card-inner">
+          <div class="parcial-card-top">
+            <div class="parcial-num" style="color:#c45d5d">④</div>
+            <div class="parcial-card-title">Montecarlo doble + integral analítica</div>
+          </div>
+          <div class="parcial-desc">Resuelve integral doble, demuestra que el error decae como 1/√n y compara muestras.</div>
+          <div class="parcial-when">
+            <span class="when-label">Usar cuando</span>
+            piden integral doble ∫∫ o demostración del error de Montecarlo
+          </div>
+        </div>
+        <div class="parcial-card-footer"><span class="parcial-arrow">→</span></div>
+      </button>
+
+      <button class="parcial-card" onclick="showPanel('p5')">
+        <div class="parcial-card-accent" style="background:linear-gradient(90deg,#4e9d6e,transparent)"></div>
+        <div class="parcial-card-inner">
+          <div class="parcial-card-top">
+            <div class="parcial-num" style="color:#4e9d6e">⑤</div>
+            <div class="parcial-card-title">EDO — Solución analítica + Euler + RK4</div>
+          </div>
+          <div class="parcial-desc">Factor integrante o separación, tablas numéricas y comparación gráfica de métodos.</div>
+          <div class="parcial-when">
+            <span class="when-label">Usar cuando</span>
+            te dan dy/dx = f(x,y) con condición inicial y(x₀) = y₀
+          </div>
+        </div>
+        <div class="parcial-card-footer"><span class="parcial-arrow">→</span></div>
+      </button>
+
+    </div>
+
+    <div class="wc-section-lbl">Raíces y Punto Fijo</div>
+    <div class="wc-grid">
+      <button class="wc-card" onclick="showPanel('aitken')">
+        <div class="wc-card-icon" style="background:rgba(91,142,217,.15);color:#5b8ed9">⚡</div>
+        <div class="wc-card-body">
+          <div class="wc-card-title">Aitken — Steffensen</div>
+          <div class="wc-card-desc">Aceleración de Punto Fijo con Bolzano y Lipschitz</div>
+        </div>
+        <span class="wc-card-arrow">›</span>
+      </button>
+      <button class="wc-card" onclick="showPanel('newton_raphson')">
+        <div class="wc-card-icon" style="background:rgba(143,114,200,.15);color:#8f72c8">∂</div>
+        <div class="wc-card-body">
+          <div class="wc-card-title">Newton-Raphson</div>
+          <div class="wc-card-desc">Convergencia cuadrática. Derivada automática</div>
+        </div>
+        <span class="wc-card-arrow">›</span>
+      </button>
+    </div>
+
+    <div class="wc-section-lbl">Interpolación y Derivación</div>
+    <div class="wc-grid">
+      <button class="wc-card" onclick="showPanel('lagrange')">
+        <div class="wc-card-icon" style="background:rgba(61,157,160,.15);color:#3d9da0">∿</div>
+        <div class="wc-card-body">
+          <div class="wc-card-title">Lagrange</div>
+          <div class="wc-card-desc">Polinomio interpolante con cota de error global</div>
+        </div>
+        <span class="wc-card-arrow">›</span>
+      </button>
+      <button class="wc-card" onclick="showPanel('dif_finitas')">
+        <div class="wc-card-icon" style="background:rgba(78,157,110,.15);color:#4e9d6e">′</div>
+        <div class="wc-card-body">
+          <div class="wc-card-title">Diferencias Finitas</div>
+          <div class="wc-card-desc">1ra y 2da derivada — Progresiva / Regresiva / Central</div>
+        </div>
+        <span class="wc-card-arrow">›</span>
+      </button>
+    </div>
+
+    <div class="wc-section-lbl">Integración Numérica</div>
+    <div class="wc-grid">
+      <button class="wc-card" onclick="showPanel('newton_cotes')">
+        <div class="wc-card-icon" style="background:rgba(196,128,77,.15);color:#c4804d">∫</div>
+        <div class="wc-card-body">
+          <div class="wc-card-title">Newton-Cotes</div>
+          <div class="wc-card-desc">Trapecio, Simpson 1/3 y 3/8 compuestos</div>
+        </div>
+        <span class="wc-card-arrow">›</span>
+      </button>
+      <button class="wc-card" onclick="showPanel('montecarlo')">
+        <div class="wc-card-icon" style="background:rgba(196,93,93,.15);color:#c45d5d">◈</div>
+        <div class="wc-card-body">
+          <div class="wc-card-title">Montecarlo</div>
+          <div class="wc-card-desc">Integral simple, doble, π, error objetivo y rechazo</div>
+        </div>
+        <span class="wc-card-arrow">›</span>
+      </button>
     </div>
   </div>
 
@@ -1036,7 +1579,391 @@
     </div>
   </div>
 
+  <!-- ═══════════════════════════════════════════════
+       MODO PARCIAL — un panel por punto
+  ═══════════════════════════════════════════════ -->
+
+  <!-- ═══ PUNTO 1 — Bolzano + Steffensen + Newton ═══ -->
+  <div class="panel" id="panel-p1">
+    <div class="panel-header">
+      <div class="panel-title">📚 Punto 1 — Bolzano + Steffensen-Aitken + Newton-Raphson</div>
+      <div class="panel-desc">Resolución completa: demuestra Bolzano, corre los dos métodos sobre la misma f, y arma análisis comparativo con tabla resumen y gráfico.</div>
+    </div>
+    <div class="card">
+      <div class="card-hdr">⚙ Datos del enunciado</div>
+      <div class="card-body">
+        <div class="row">
+          <div class="col-half">
+            <label>f(x)</label>
+            <input class="math-input" type="text" id="p1-f" placeholder="2*x*cos(x) - (x-2)**2" />
+          </div>
+          <div class="col-half">
+            <label>g(x) — función auxiliar <small style="opacity:.7">(opcional — se calcula automático si se omite)</small></label>
+            <input class="math-input" type="text" id="p1-g" placeholder="vacío = auto-despeje desde f(x)" />
+          </div>
+          <div class="col-sm">
+            <label>a (intervalo)</label>
+            <input type="number" step="any" id="p1-a" placeholder="0.8" />
+          </div>
+          <div class="col-sm">
+            <label>b (intervalo)</label>
+            <input type="number" step="any" id="p1-b" placeholder="1.4" />
+          </div>
+          <div class="col-sm">
+            <label>x₀ (semilla)</label>
+            <input type="number" step="any" id="p1-x0" placeholder="1.0" />
+          </div>
+          <div class="col-sm">
+            <label>Tol. Steffensen</label>
+            <input type="number" step="any" id="p1-tol-steff" value="0.000001" />
+          </div>
+          <div class="col-sm">
+            <label>Tol. Newton</label>
+            <input type="number" step="any" id="p1-tol-nr" value="0.00000001" />
+          </div>
+          <div class="col-sm">
+            <label>Máx. iter.</label>
+            <input type="number" id="p1-maxiter" value="50" />
+          </div>
+          <div class="col" style="display:flex;align-items:flex-end;padding-bottom:2px">
+            <label class="radio-label">
+              <input type="checkbox" id="p1-forzar" checked />
+              Forzar aunque falle Lipschitz
+            </label>
+          </div>
+        </div>
+        <div style="margin-top:16px">
+          <button class="btn-calc" onclick="calcular('p1')" id="btn-calc-p1">
+            <span class="spinner" id="spin-p1"></span>
+            Resolver Punto 1 completo
+          </button>
+        </div>
+      </div>
+    </div>
+    <div class="results-area" id="res-p1">
+      <div class="err-box" id="err-p1"></div>
+      <div class="terminal-header">
+        <div class="term-dot r"></div><div class="term-dot y"></div><div class="term-dot g"></div>
+        <span class="term-label">punto1.out</span>
+        <button class="btn-copy" onclick="copyOutput('out-p1')">Copiar</button>
+      </div>
+      <pre class="terminal" id="out-p1"></pre>
+      <div class="graph-wrap" id="graph-p1"></div>
+    </div>
+  </div>
+
+  <!-- ═══ PUNTO 2 — Lagrange con k + DF central ═══ -->
+  <div class="panel" id="panel-p2">
+    <div class="panel-header">
+      <div class="panel-title">📚 Punto 2 — Lagrange con nodo incógnito + DF central</div>
+      <div class="panel-desc">Construye el polinomio interpolante excluyendo un nodo (con valor "k"), halla k evaluando, después aplica diferencias finitas centrales sobre la tabla generada por el polinomio. Compara con la derivada analítica.</div>
+    </div>
+    <div class="card">
+      <div class="card-hdr">⚙ Datos del enunciado</div>
+      <div class="card-body">
+        <div class="row">
+          <div class="col-half">
+            <label>x (nodos, separados por coma)</label>
+            <input type="text" id="p2-x" placeholder="0, 1, 2, 3, 4" />
+          </div>
+          <div class="col-half">
+            <label>y (poné <code>k</code> o <code>?</code> en el nodo desconocido)</label>
+            <input type="text" id="p2-y" placeholder="2, 6, k, 12, 16" />
+          </div>
+          <div class="col-sm">
+            <label>x para evaluar f'(x)</label>
+            <input type="number" step="any" id="p2-x-eval" placeholder="2.5" />
+          </div>
+          <div class="col-sm">
+            <label>h (paso DF)</label>
+            <input type="number" step="any" id="p2-h" placeholder="0.5" />
+          </div>
+        </div>
+        <div style="margin-top:16px">
+          <button class="btn-calc" onclick="calcular('p2')" id="btn-calc-p2">
+            <span class="spinner" id="spin-p2"></span>
+            Resolver Punto 2 completo
+          </button>
+        </div>
+      </div>
+    </div>
+    <div class="results-area" id="res-p2">
+      <div class="err-box" id="err-p2"></div>
+      <div class="terminal-header">
+        <div class="term-dot r"></div><div class="term-dot y"></div><div class="term-dot g"></div>
+        <span class="term-label">punto2.out</span>
+        <button class="btn-copy" onclick="copyOutput('out-p2')">Copiar</button>
+      </div>
+      <pre class="terminal" id="out-p2"></pre>
+      <div class="graph-wrap" id="graph-p2"></div>
+    </div>
+  </div>
+
+  <!-- ═══ PUNTO 3 — Newton-Cotes ═══ -->
+  <div class="panel" id="panel-p3">
+    <div class="panel-header">
+      <div class="panel-title">📚 Punto 3 — Newton-Cotes (Trapecio + Simpson 1/3)</div>
+      <div class="panel-desc">Calcula la integral por dos métodos sucesivos. Pulsando el botón "Trapecio" o "Simpson 1/3" corre cada uno por separado con la misma función y los mismos límites.</div>
+    </div>
+    <div class="card">
+      <div class="card-hdr">⚙ Datos del enunciado</div>
+      <div class="card-body">
+        <div class="row">
+          <div class="col-half">
+            <label>f(x)</label>
+            <input class="math-input" type="text" id="p3-f" placeholder="(1/sqrt(2)) * x**(2*x)" />
+          </div>
+          <div class="col-sm">
+            <label>a</label>
+            <input type="number" step="any" id="p3-a" placeholder="0" />
+          </div>
+          <div class="col-sm">
+            <label>b</label>
+            <input type="number" step="any" id="p3-b" placeholder="1" />
+          </div>
+          <div class="col-sm">
+            <label>n (subintervalos)</label>
+            <input type="number" id="p3-n" value="4" />
+          </div>
+          <div class="col-sm">
+            <label>ξ (xi para error)</label>
+            <input type="number" step="any" id="p3-xi" placeholder="0.5" />
+          </div>
+        </div>
+        <div style="margin-top:16px;display:flex;gap:10px;flex-wrap:wrap">
+          <button class="btn-calc" onclick="calcular('p3', 'trapecio')" id="btn-calc-p3-t">
+            <span class="spinner" id="spin-p3-t"></span>
+            a) Resolver con Trapecio
+          </button>
+          <button class="btn-calc" onclick="calcular('p3', 'simpson13')" id="btn-calc-p3-s" style="background:linear-gradient(135deg,#8f72c8 0%,#5b8ed9 100%)">
+            <span class="spinner" id="spin-p3-s"></span>
+            b) Resolver con Simpson 1/3
+          </button>
+        </div>
+      </div>
+    </div>
+    <div class="results-area" id="res-p3">
+      <div class="err-box" id="err-p3"></div>
+      <div class="terminal-header">
+        <div class="term-dot r"></div><div class="term-dot y"></div><div class="term-dot g"></div>
+        <span class="term-label">punto3.out</span>
+        <button class="btn-copy" onclick="copyOutput('out-p3')">Copiar</button>
+      </div>
+      <pre class="terminal" id="out-p3"></pre>
+    </div>
+  </div>
+
+  <!-- ═══ PUNTO 4 — Montecarlo doble + analítica + 1/√n ═══ -->
+  <div class="panel" id="panel-p4">
+    <div class="panel-header">
+      <div class="panel-title">📚 Punto 4 — Montecarlo doble + Analítica + Demostración 1/√n</div>
+      <div class="panel-desc">Tres acciones: resuelve la integral analíticamente paso a paso, corre Montecarlo con tabla resumen completa, y demuestra (matemática y empíricamente) que el error decrece como 1/√n.</div>
+    </div>
+    <div class="card">
+      <div class="card-hdr">⚙ Datos del enunciado</div>
+      <div class="card-body">
+        <div class="row">
+          <div class="col-full">
+            <label>f(x, y)</label>
+            <input class="math-input" type="text" id="p4-f" placeholder="exp(3*(x-y))" />
+          </div>
+          <div class="col-sm">
+            <label>a (x mín)</label>
+            <input type="number" step="any" id="p4-a" placeholder="0" />
+          </div>
+          <div class="col-sm">
+            <label>b (x máx)</label>
+            <input type="number" step="any" id="p4-b" placeholder="1" />
+          </div>
+          <div class="col-sm">
+            <label>c (y mín)</label>
+            <input type="number" step="any" id="p4-c" placeholder="0" />
+          </div>
+          <div class="col-sm">
+            <label>d (y máx)</label>
+            <input type="number" step="any" id="p4-d" placeholder="2" />
+          </div>
+          <div class="col-sm">
+            <label>n (muestra)</label>
+            <input type="number" id="p4-n" value="10000" />
+          </div>
+          <div class="col-sm">
+            <label>seed (np.random.seed)</label>
+            <input type="number" id="p4-seed" value="0" />
+          </div>
+          <div class="col-sm">
+            <label>Confianza %</label>
+            <input type="number" id="p4-conf" value="95" />
+          </div>
+        </div>
+        <div style="margin-top:16px;display:flex;gap:10px;flex-wrap:wrap">
+          <button class="btn-calc" onclick="calcular('p4', 'analitica')" id="btn-calc-p4-a"
+                  style="background:linear-gradient(135deg,#3d9da0 0%,#5b8ed9 100%)">
+            <span class="spinner" id="spin-p4-a"></span>
+            🧮 Resolver analíticamente (paso a paso)
+          </button>
+          <button class="btn-calc" onclick="calcular('p4', 'montecarlo')" id="btn-calc-p4-m">
+            <span class="spinner" id="spin-p4-m"></span>
+            🎲 Montecarlo con tabla resumen
+          </button>
+          <button class="btn-calc" onclick="calcular('p4', 'error')" id="btn-calc-p4-e"
+                  style="background:linear-gradient(135deg,#c4804d 0%,#c45d5d 100%)">
+            <span class="spinner" id="spin-p4-e"></span>
+            📉 Demostración 1/√n (n y 4n)
+          </button>
+        </div>
+      </div>
+    </div>
+    <div class="results-area" id="res-p4">
+      <div class="err-box" id="err-p4"></div>
+      <div class="terminal-header">
+        <div class="term-dot r"></div><div class="term-dot y"></div><div class="term-dot g"></div>
+        <span class="term-label">punto4.out</span>
+        <button class="btn-copy" onclick="copyOutput('out-p4')">Copiar</button>
+      </div>
+      <pre class="terminal" id="out-p4"></pre>
+    </div>
+  </div>
+
+  <!-- ═══ PUNTO 5 — EDO Euler + RK4 ═══ -->
+  <div class="panel" id="panel-p5">
+    <div class="panel-header">
+      <div class="panel-title">📚 Punto 5 — EDO: Euler + Runge-Kutta 4</div>
+      <div class="panel-desc">Resuelve dy/dx = f(x, y) con condición inicial y(x₀) = y₀. Imprime la solución analítica (vía sympy.dsolve), las tablas Euler y RK4 con todas las pendientes k₁..k₄, y compara errores con la solución exacta. Acepta expresiones como <code>pi</code>, <code>pi/4</code> en los límites/paso.</div>
+    </div>
+    <div class="card">
+      <div class="card-hdr">⚙ Datos del enunciado</div>
+      <div class="card-body">
+        <div class="row">
+          <div class="col-full">
+            <label>f(x, y) — lado derecho de dy/dx</label>
+            <input class="math-input" type="text" id="p5-f" placeholder="x*exp(-cos(x)) + y*sin(x)" />
+          </div>
+          <div class="col-sm">
+            <label>x₀</label>
+            <input type="text" id="p5-x0" placeholder="0" />
+          </div>
+          <div class="col-sm">
+            <label>y(x₀) = y₀</label>
+            <input type="text" id="p5-y0" placeholder="1" />
+          </div>
+          <div class="col-sm">
+            <label>x final</label>
+            <input type="text" id="p5-xf" placeholder="pi" />
+          </div>
+          <div class="col-sm">
+            <label>h (paso)</label>
+            <input type="text" id="p5-h" placeholder="pi/4" />
+          </div>
+        </div>
+        <div style="margin-top:16px">
+          <button class="btn-calc" onclick="calcular('p5')" id="btn-calc-p5">
+            <span class="spinner" id="spin-p5"></span>
+            Resolver Punto 5 completo
+          </button>
+        </div>
+      </div>
+    </div>
+    <div class="results-area" id="res-p5">
+      <div class="err-box" id="err-p5"></div>
+      <div class="terminal-header">
+        <div class="term-dot r"></div><div class="term-dot y"></div><div class="term-dot g"></div>
+        <span class="term-label">punto5.out</span>
+        <button class="btn-copy" onclick="copyOutput('out-p5')">Copiar</button>
+      </div>
+      <pre class="terminal" id="out-p5"></pre>
+      <div class="graph-wrap" id="graph-p5"></div>
+    </div>
+  </div>
+
 </main>
+
+<!-- ═══════════ CALC MODAL ═══════════ -->
+<div id="calc-overlay" onclick="if(event.target===this)closeCalc()">
+  <div id="calc-modal">
+    <div class="cm-hdr">
+      <span style="font-size:1.15rem">🔬</span>
+      <h2>Calculadora Analítica</h2>
+      <span class="cm-badge">Alt+C</span>
+      <button class="cm-close" onclick="closeCalc()">×</button>
+    </div>
+    <div class="cm-body">
+      <div class="cm-tabs">
+        <button class="cm-tab active" id="cmtab-deriv" onclick="switchCalcTab('deriv')">∂ Derivada</button>
+        <button class="cm-tab" id="cmtab-integ" onclick="switchCalcTab('integ')">∫ Integral</button>
+      </div>
+
+      <!-- Derivada -->
+      <div id="cm-panel-deriv">
+        <div class="row">
+          <div class="col-full">
+            <label>f(x)</label>
+            <input class="math-input" type="text" id="cm-df" placeholder="sin(x)**2 + log(x)" />
+          </div>
+          <div class="col-sm">
+            <label>Variable</label>
+            <input type="text" id="cm-dvar" value="x" style="font-family:monospace" />
+          </div>
+          <div class="col-sm">
+            <label>Orden</label>
+            <input type="number" id="cm-dorden" value="1" min="1" max="10" />
+          </div>
+        </div>
+        <div style="margin-top:14px">
+          <button class="btn-calc" onclick="calcAnalytica('deriv')" id="btn-cm-deriv">
+            <span class="spinner" id="spin-cm-deriv"></span>Derivar
+          </button>
+        </div>
+      </div>
+
+      <!-- Integral -->
+      <div id="cm-panel-integ" style="display:none">
+        <div class="row">
+          <div class="col-full">
+            <label>f(x)</label>
+            <input class="math-input" type="text" id="cm-if" placeholder="x**2 * exp(x)" />
+          </div>
+          <div class="col-sm">
+            <label>Variable</label>
+            <input type="text" id="cm-ivar" value="x" style="font-family:monospace" />
+          </div>
+          <div class="col-sm">
+            <label>a <small>(opc.)</small></label>
+            <input type="text" id="cm-ia" placeholder="0" />
+          </div>
+          <div class="col-sm">
+            <label>b <small>(opc.)</small></label>
+            <input type="text" id="cm-ib" placeholder="pi" />
+          </div>
+        </div>
+        <div style="margin-top:14px">
+          <button class="btn-calc" onclick="calcAnalytica('integ')" id="btn-cm-integ">
+            <span class="spinner" id="spin-cm-integ"></span>Integrar
+          </button>
+        </div>
+      </div>
+
+      <!-- Resultado -->
+      <div class="cm-result" id="cm-result">
+        <div class="cm-result-row">
+          <span class="cm-result-lbl" id="cm-lbl-expr">f(x) =</span>
+          <span class="cm-result-math" id="cm-math-expr"></span>
+        </div>
+        <hr class="cm-divider">
+        <div class="cm-result-row">
+          <span class="cm-result-lbl" id="cm-lbl-result">f′(x) =</span>
+          <span class="cm-result-math" id="cm-math-result"></span>
+        </div>
+      </div>
+
+      <!-- Paso a paso -->
+      <div id="cm-steps-wrap" style="display:none">
+        <div class="cm-steps-hdr">Procedimiento paso a paso</div>
+        <div class="cm-steps" id="cm-steps"></div>
+      </div>
+    </div>
+  </div>
+</div>
 
 <!-- ═══════════ MATH KEYBOARD ═══════════ -->
 <div id="mathkb" class="collapsed">
@@ -1099,6 +2026,9 @@
     </div>
   </div>
 </div>
+
+<!-- ═══════════ KATEX ═══════════ -->
+<script src="https://cdn.jsdelivr.net/npm/katex@0.16.9/dist/katex.min.js" crossorigin="anonymous"></script>
 
 <!-- ═══════════ JS ═══════════ -->
 <script>
@@ -1181,9 +2111,13 @@ document.querySelectorAll('.mkb-btn').forEach(btn => {
 });
 
 // ─── UI Helpers ────────────────────────────────────────────
-function setLoading(key, on) {
-  document.getElementById('btn-calc-' + key).disabled = on;
-  document.getElementById('spin-' + key).style.display = on ? 'block' : 'none';
+function setLoading(key, on, suffix='') {
+  // suffix permite tener múltiples botones por panel (ej. 'p3-t', 'p3-s', 'p4-a', 'p4-m', 'p4-e')
+  const btnKey = suffix ? key + '-' + suffix : key;
+  const btn = document.getElementById('btn-calc-' + btnKey);
+  const spin = document.getElementById('spin-' + btnKey);
+  if (btn) btn.disabled = on;
+  if (spin) spin.style.display = on ? 'block' : 'none';
 }
 
 function showResult(key, data) {
@@ -1203,7 +2137,7 @@ function showResult(key, data) {
   }
 
   errEl.style.display = 'none';
-  if (outEl) outEl.textContent = data.output || '';
+  if (outEl) outEl.innerHTML = colorizeOutput(data.output || '');
   if (graphEl) {
     graphEl.innerHTML = data.imagen
       ? `<img src="data:image/png;base64,${data.imagen}" alt="Gráfico" />`
@@ -1230,8 +2164,13 @@ async function post(url, body) {
 const v = id => document.getElementById(id).value.trim();
 
 // ─── Calcular ──────────────────────────────────────────────
-async function calcular(key) {
-  setLoading(key, true);
+async function calcular(key, sub='') {
+  // Determinar suffix para botón/spinner
+  let suffix = '';
+  if (key === 'p3') suffix = sub === 'simpson13' ? 's' : 't';
+  else if (key === 'p4') suffix = sub === 'analitica' ? 'a' : sub === 'error' ? 'e' : 'm';
+
+  setLoading(key, true, suffix);
   let data;
   try {
     if      (key === 'aitken')        data = await calcAitken();
@@ -1240,11 +2179,16 @@ async function calcular(key) {
     else if (key === 'dif_finitas')   data = await calcDF();
     else if (key === 'newton_cotes')  data = await calcNC();
     else if (key === 'montecarlo')    data = await calcMC();
+    else if (key === 'p1')            data = await calcP1();
+    else if (key === 'p2')            data = await calcP2();
+    else if (key === 'p3')            data = await calcP3(sub);
+    else if (key === 'p4')            data = await calcP4(sub);
+    else if (key === 'p5')            data = await calcP5();
     showResult(key, data);
   } catch (e) {
     showResult(key, { error: 'Error de red: ' + e.message });
   } finally {
-    setLoading(key, false);
+    setLoading(key, false, suffix);
   }
 }
 
@@ -1317,6 +2261,63 @@ async function calcMC() {
     });
 }
 
+// ─── MODO PARCIAL ───────────────────────────────────────────
+async function calcP1() {
+  return post('/api/parcial/punto1', {
+    f: v('p1-f'), g: v('p1-g'),
+    a: v('p1-a'), b: v('p1-b'), x0: v('p1-x0'),
+    tol_steff: v('p1-tol-steff'), tol_newton: v('p1-tol-nr'),
+    max_iter: v('p1-maxiter'),
+    forzar: document.getElementById('p1-forzar').checked
+  });
+}
+
+async function calcP2() {
+  return post('/api/parcial/punto2', {
+    x_puntos: v('p2-x'), y_puntos: v('p2-y'),
+    x_eval_df: v('p2-x-eval'), h_df: v('p2-h')
+  });
+}
+
+async function calcP3(metodo) {
+  // Reusa el endpoint genérico Newton-Cotes con método elegido
+  return post('/api/newton_cotes', {
+    funcion: v('p3-f'), a: v('p3-a'), b: v('p3-b'),
+    n: v('p3-n'), metodo: metodo || 'trapecio', xi_eval: v('p3-xi')
+  });
+}
+
+async function calcP4(modo) {
+  if (modo === 'analitica') {
+    return post('/api/parcial/punto4a', {
+      funcion: v('p4-f'),
+      a: v('p4-a'), b: v('p4-b'), c: v('p4-c'), d: v('p4-d')
+    });
+  }
+  if (modo === 'montecarlo') {
+    return post('/api/montecarlo', {
+      tipo: 'doble', funcion: v('p4-f'),
+      a: v('p4-a'), b: v('p4-b'), c: v('p4-c'), d: v('p4-d'),
+      n: v('p4-n'), confianza: v('p4-conf'), semilla: v('p4-seed')
+    });
+  }
+  if (modo === 'error') {
+    return post('/api/parcial/punto4b', {
+      funcion: v('p4-f'),
+      a: v('p4-a'), b: v('p4-b'), c: v('p4-c'), d: v('p4-d'),
+      n: v('p4-n'), seed: v('p4-seed'), confianza: v('p4-conf')
+    });
+  }
+}
+
+async function calcP5() {
+  return post('/api/parcial/punto5', {
+    funcion: v('p5-f'),
+    x0: v('p5-x0'), y0: v('p5-y0'),
+    x_final: v('p5-xf'), h: v('p5-h')
+  });
+}
+
 // ─── Toggles ───────────────────────────────────────────────
 function toggleDFModo() {
   const modo = document.querySelector('input[name="df-modo"]:checked').value;
@@ -1333,13 +2334,177 @@ function toggleMCTipo() {
 
 // ─── Enter para calcular ───────────────────────────────────
 document.addEventListener('keydown', e => {
+  if (e.altKey && (e.key === 'c' || e.key === 'C')) { e.preventDefault(); openCalc(); return; }
+  if (e.key === 'Escape') { closeCalc(); return; }
   if (e.key === 'Enter' && !e.shiftKey && e.target.tagName === 'INPUT') {
+    if (document.getElementById('calc-overlay').classList.contains('open')) {
+      calcAnalytica(_calcTab); return;
+    }
     const active = document.querySelector('.panel.active');
     if (!active) return;
     const id = active.id.replace('panel-', '');
     if (id !== 'welcome') calcular(id);
   }
 });
+
+// ─── Calculadora Analítica ──────────────────────────────────
+function openCalc()  { document.getElementById('calc-overlay').classList.add('open'); }
+function closeCalc() { document.getElementById('calc-overlay').classList.remove('open'); }
+
+let _calcTab = 'deriv';
+function switchCalcTab(tab) {
+  _calcTab = tab;
+  document.getElementById('cmtab-deriv').classList.toggle('active', tab === 'deriv');
+  document.getElementById('cmtab-integ').classList.toggle('active', tab === 'integ');
+  document.getElementById('cm-panel-deriv').style.display = tab === 'deriv' ? 'block' : 'none';
+  document.getElementById('cm-panel-integ').style.display = tab === 'integ' ? 'block' : 'none';
+  document.getElementById('cm-result').classList.remove('visible');
+}
+
+async function calcAnalytica(tipo) {
+  const btnId  = 'btn-cm-' + tipo;
+  const spinId = 'spin-cm-' + tipo;
+  document.getElementById(btnId).disabled = true;
+  document.getElementById(spinId).style.display = 'block';
+  try {
+    let url, body;
+    if (tipo === 'deriv') {
+      url  = '/api/derivar';
+      body = { expr: document.getElementById('cm-df').value.trim(),
+               var:  document.getElementById('cm-dvar').value.trim() || 'x',
+               orden: parseInt(document.getElementById('cm-dorden').value) || 1 };
+    } else {
+      url  = '/api/integrar';
+      body = { expr: document.getElementById('cm-if').value.trim(),
+               var:  document.getElementById('cm-ivar').value.trim() || 'x',
+               a: document.getElementById('cm-ia').value.trim(),
+               b: document.getElementById('cm-ib').value.trim() };
+    }
+    const r    = await fetch(url, { method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify(body) });
+    const data = await r.json();
+    const resDiv  = document.getElementById('cm-result');
+    const exprEl  = document.getElementById('cm-math-expr');
+    const resEl   = document.getElementById('cm-math-result');
+    const lblE    = document.getElementById('cm-lbl-expr');
+    const lblR    = document.getElementById('cm-lbl-result');
+    resDiv.classList.add('visible');
+    if (data.error) {
+      exprEl.className = 'cm-result-math cm-err';
+      exprEl.textContent = data.error;
+      resEl.innerHTML = ''; lblR.textContent = '';
+      lblE.textContent = 'Error';
+    } else {
+      exprEl.className = resEl.className = 'cm-result-math';
+      lblE.textContent = 'f(' + (body.var||'x') + ') =';
+      const o = body.orden || 1;
+      lblR.textContent = tipo === 'deriv'
+        ? `f${ o===1?'′':o===2?'′′':`(${o})`}(${body.var||'x'}) =`
+        : (data.definida ? '∫ f dx =' : '∫ f dx + C =');
+      if (typeof katex !== 'undefined') {
+        exprEl.innerHTML = katex.renderToString(data.latex_expr,   { throwOnError:false, displayMode:true });
+        resEl.innerHTML  = katex.renderToString(data.latex_result, { throwOnError:false, displayMode:true });
+      } else {
+        exprEl.textContent = data.latex_expr;
+        resEl.textContent  = data.result_str;
+      }
+      // Render steps
+      const stepsWrap = document.getElementById('cm-steps-wrap');
+      const stepsDiv  = document.getElementById('cm-steps');
+      if (data.steps && data.steps.length) {
+        stepsDiv.innerHTML = '';
+        let stepN = 0;
+        data.steps.forEach(s => {
+          const div = document.createElement('div');
+          div.className = 'cm-step';
+          const isResult = /^Resultado/i.test(s.titulo) || /^Antiderivada/i.test(s.titulo) || /^Evaluación/i.test(s.titulo);
+          const isSub    = s.titulo.startsWith('·') || s.titulo.startsWith('  ') || /^Identificación/i.test(s.titulo) || /^Diferencial/i.test(s.titulo) || /^Sustitución u?$/.test(s.titulo);
+          if (!isSub && !isResult) stepN++;
+          const numStr = !isSub && !isResult ? `${stepN}.` : '';
+          const tipoClass = isResult ? 't-result' : (isSub ? 't-sub' : '');
+          let mathHtml = '';
+          if (s.latex && typeof katex !== 'undefined') {
+            try { mathHtml = katex.renderToString(s.latex, { throwOnError:false, displayMode: isResult }); }
+            catch { mathHtml = s.latex; }
+          } else { mathHtml = s.latex || ''; }
+          div.innerHTML = `<span class="cm-step-num">${numStr}</span>
+            <div class="cm-step-body">
+              <div class="cm-step-titulo ${tipoClass}">${escapeHtml(s.titulo.replace(/^\s+/, ''))}</div>
+              ${mathHtml ? `<div class="cm-step-math">${mathHtml}</div>` : ''}
+            </div>`;
+          stepsDiv.appendChild(div);
+        });
+        stepsWrap.style.display = 'block';
+      } else {
+        stepsWrap.style.display = 'none';
+      }
+    }
+  } catch(err) {
+    document.getElementById('cm-result').classList.add('visible');
+    document.getElementById('cm-math-result').textContent = 'Error: ' + err.message;
+  } finally {
+    document.getElementById(btnId).disabled = false;
+    document.getElementById(spinId).style.display = 'none';
+  }
+}
+
+// ─── Terminal colorization ──────────────────────────────────
+function escapeHtml(s) {
+  return s.replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');
+}
+
+function colorizeOutput(text) {
+  if (!text) return '';
+  return text.split('\n').map(line => {
+    const e = escapeHtml(line);
+    if (/✅|🎯/.test(line))  return `<span class="t-ok">${e}</span>`;
+    if (/❌/.test(line))      return `<span class="t-err">${e}</span>`;
+    if (/⚠/.test(line))       return `<span class="t-warn">${e}</span>`;
+    if (/🚀/.test(line))      return `<span class="t-accent">${e}</span>`;
+    const t = line.trim();
+    if (/^[═─=\-]{4,}$/.test(t))          return `<span class="t-sep">${e}</span>`;
+    if (/^--- .+ ---$/.test(t) || /^\[.+\]/.test(t)) return `<span class="t-hdr">${e}</span>`;
+    if (/^\s*(RESULTADO|SISTEMA DE INTEGRACIÓN|RESOLUCIÓN|ERROR ABSOLUTO|Área Estimada|Área\s*=|Vol\s*=|IC\s*=)/.test(line)) return `<span class="t-key">${e}</span>`;
+    return e;
+  }).join('\n');
+}
+
+// ─── Math Preview ───────────────────────────────────────────
+let _mathTimer = null;
+
+(function initMathPreviews() {
+  document.querySelectorAll('.math-input').forEach(input => {
+    const div = document.createElement('div');
+    div.className = 'math-preview';
+    input.insertAdjacentElement('afterend', div);
+    input.addEventListener('input', () => _queuePreview(input, div));
+  });
+})();
+
+function _queuePreview(input, div) {
+  clearTimeout(_mathTimer);
+  const expr = input.value.trim();
+  if (!expr) { div.classList.remove('visible'); return; }
+  _mathTimer = setTimeout(() => _renderPreview(expr, div), 350);
+}
+
+async function _renderPreview(expr, div) {
+  try {
+    const r = await fetch('/api/to_latex', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ expr })
+    });
+    const data = await r.json();
+    if (data.latex && typeof katex !== 'undefined') {
+      div.innerHTML = katex.renderToString(data.latex, { throwOnError: false, displayMode: false });
+      div.classList.add('visible');
+    } else {
+      div.classList.remove('visible');
+    }
+  } catch {
+    div.classList.remove('visible');
+  }
+}
 </script>
 </body>
 </html>

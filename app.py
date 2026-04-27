@@ -4,6 +4,7 @@ import io
 import base64
 import webbrowser
 import threading
+import re
 
 import matplotlib
 matplotlib.use('Agg')
@@ -408,6 +409,404 @@ def api_montecarlo():
     return jsonify({'output': output, 'imagen': get_graph_b64()})
 
 
+# ─── Paso a paso helpers ────────────────────────────────────
+
+def _latex(expr):
+    """sp.latex() with \\log → \\ln fix."""
+    s = sp.latex(expr)
+    return re.sub(r'\\log(?!_)', r'\\ln', s)
+
+
+def _regla_derivada(expr, x):
+    def d(e): return _latex(sp.simplify(sp.diff(e, x)))
+    P = r'^{\prime}'          # prime notation safe for KaTeX
+    Q = r' \quad '
+
+    if not expr.has(x):
+        return {'nombre': 'Constante', 'formula': r'\frac{d}{dx}[c] = 0', 'detalle': ''}
+    if expr == x:
+        return {'nombre': 'Variable', 'formula': r'\frac{d}{dx}[x] = 1', 'detalle': ''}
+
+    if isinstance(expr, sp.Add):
+        args = expr.args
+        f, g = args[0], sp.Add(*args[1:]) if len(args) > 2 else args[1]
+        return {'nombre': 'Regla de la Suma',
+                'formula': r'\frac{d}{dx}[f + g] = f^{\prime} + g^{\prime}',
+                'detalle': 'f = ' + _latex(f) + Q + r'g = ' + _latex(g)}
+
+    if isinstance(expr, sp.Mul):
+        cv = [a for a in expr.args if not a.has(x)]
+        fv = [a for a in expr.args if a.has(x)]
+        if cv and len(fv) == 1:
+            c, f = sp.Mul(*cv), fv[0]
+            return {'nombre': 'Constante × Función',
+                    'formula': r'\frac{d}{dx}[c \cdot f] = c \cdot f^{\prime}',
+                    'detalle': 'c = ' + _latex(c) + Q + 'f = ' + _latex(f) + Q + 'f' + P + ' = ' + d(f)}
+        if len(fv) >= 2:
+            f, g = fv[0], sp.Mul(*fv[1:]) if len(fv) > 2 else fv[1]
+            return {'nombre': 'Regla del Producto',
+                    'formula': r'\frac{d}{dx}[f \cdot g] = f^{\prime}g + fg^{\prime}',
+                    'detalle': 'f = ' + _latex(f) + Q + 'f' + P + ' = ' + d(f) + Q + 'g = ' + _latex(g) + Q + 'g' + P + ' = ' + d(g)}
+
+    if isinstance(expr, sp.Pow):
+        base, exp = expr.args
+        if not exp.has(x):
+            if base == x:
+                return {'nombre': 'Regla de la Potencia',
+                        'formula': r'\frac{d}{dx}[x^n] = n \cdot x^{n-1}',
+                        'detalle': 'n = ' + _latex(exp)}
+            return {'nombre': 'Cadena + Potencia',
+                    'formula': r'\frac{d}{dx}[u^n] = n \cdot u^{n-1} \cdot u^{\prime}',
+                    'detalle': 'u = ' + _latex(base) + Q + 'n = ' + _latex(exp) + Q + r'u^{\prime} = ' + d(base)}
+        if not base.has(x):
+            return {'nombre': 'Exponencial (base constante)',
+                    'formula': r'\frac{d}{dx}[a^u] = a^u \ln(a) \cdot u^{\prime}',
+                    'detalle': 'a = ' + _latex(base) + Q + 'u = ' + _latex(exp) + Q + r'u^{\prime} = ' + d(exp)}
+
+    if isinstance(expr, sp.exp):
+        u = expr.args[0]
+        if u == x: return {'nombre': 'Exponencial Natural', 'formula': r'\frac{d}{dx}[e^x] = e^x', 'detalle': ''}
+        return {'nombre': 'Cadena + e^u',
+                'formula': r'\frac{d}{dx}[e^u] = e^u \cdot u^{\prime}',
+                'detalle': 'u = ' + _latex(u) + Q + r'u^{\prime} = ' + d(u)}
+
+    if isinstance(expr, sp.log):
+        u = expr.args[0]
+        if u == x: return {'nombre': 'Logaritmo Natural', 'formula': r'\frac{d}{dx}[\ln x] = \frac{1}{x}', 'detalle': ''}
+        return {'nombre': 'Cadena + ln(u)',
+                'formula': r'\frac{d}{dx}[\ln u] = \frac{u^{\prime}}{u}',
+                'detalle': 'u = ' + _latex(u) + Q + r'u^{\prime} = ' + d(u)}
+
+    TRIG = [
+        (sp.sin,  'Seno',         r'\frac{d}{dx}[\sin x]=\cos x',
+                                   r'\frac{d}{dx}[\sin u]=\cos(u)\cdot u^{\prime}'),
+        (sp.cos,  'Coseno',       r'\frac{d}{dx}[\cos x]=-\sin x',
+                                   r'\frac{d}{dx}[\cos u]=-\sin(u)\cdot u^{\prime}'),
+        (sp.tan,  'Tangente',     r'\frac{d}{dx}[\tan x]=\sec^2 x',
+                                   r'\frac{d}{dx}[\tan u]=\sec^2(u)\cdot u^{\prime}'),
+        (sp.asin, 'Arcoseno',     r'\frac{d}{dx}[\arcsin x]=\frac{1}{\sqrt{1-x^2}}',
+                                   r'\frac{d}{dx}[\arcsin u]=\frac{u^{\prime}}{\sqrt{1-u^2}}'),
+        (sp.acos, 'Arcocoseno',   r'\frac{d}{dx}[\arccos x]=\frac{-1}{\sqrt{1-x^2}}',
+                                   r'\frac{d}{dx}[\arccos u]=\frac{-u^{\prime}}{\sqrt{1-u^2}}'),
+        (sp.atan, 'Arcotangente', r'\frac{d}{dx}[\arctan x]=\frac{1}{1+x^2}',
+                                   r'\frac{d}{dx}[\arctan u]=\frac{u^{\prime}}{1+u^2}'),
+    ]
+    for cls, nombre, fdir, fchain in TRIG:
+        if isinstance(expr, cls):
+            u = expr.args[0]
+            if u == x: return {'nombre': nombre, 'formula': fdir, 'detalle': ''}
+            return {'nombre': 'Cadena + ' + nombre, 'formula': fchain,
+                    'detalle': 'u = ' + _latex(u) + Q + r'u^{\prime} = ' + d(u)}
+
+    return {'nombre': 'Derivación directa', 'formula': '', 'detalle': ''}
+
+
+def _pasos_derivada(expr_str, var_str, orden):
+    x = sp.Symbol(var_str)
+    expr = sp.sympify(expr_str)
+    pasos = [{'titulo': 'Expresión original', 'latex': _latex(expr)}]
+    current = expr
+    for n in range(orden):
+        if orden > 1:
+            pasos.append({'titulo': f'── Derivada n°{n+1}', 'latex': ''})
+        r = _regla_derivada(current, x)
+        pasos.append({'titulo': r['nombre'], 'latex': r['formula']})
+        if r['detalle']:
+            pasos.append({'titulo': '  Identificación', 'latex': r['detalle']})
+        current = sp.simplify(sp.diff(current, x))
+        pasos.append({'titulo': 'Resultado', 'latex': _latex(current)})
+    return pasos
+
+
+def _parsear_integral_steps(steps, x, vstr='x'):
+    pasos = []
+    t = type(steps).__name__
+    NOMBRES = {
+        'PowerRule':         ('Regla de la Potencia',       r'\int x^n\, dx = \frac{x^{n+1}}{n+1} + C'),
+        'ConstantRule':      ('Integral de constante',      r'\int c\, dx = c \cdot x + C'),
+        'ConstantTimesRule': ('Constante × Función',        r'\int c\cdot f\, dx = c\int f\, dx'),
+        'AddRule':           ('Linealidad (Suma)',           r'\int [f+g]\, dx = \int f\, dx + \int g\, dx'),
+        'URule':             ('Sustitución u',               r'\int f(g(x))\,g\'(x)\, dx = F(g(x)) + C'),
+        'PartsRule':         ('Integración por Partes',     r'\int u\, dv = u\cdot v - \int v\, du'),
+        'ExpRule':           ('Exponencial',                r'\int e^x\, dx = e^x + C'),
+        'LogRule':           ('Logaritmo',                  r'\int \frac{1}{x}\, dx = \ln|x| + C'),
+        'TrigRule':          ('Integral trigonométrica',    ''),
+        'ArctanRule':        ('Arcotangente',               r'\int \frac{1}{1+x^2}\, dx = \arctan(x) + C'),
+    }
+    if t in NOMBRES:
+        nombre, formula = NOMBRES[t]
+        try:
+            if t == 'TrigRule':
+                fname = steps.func.__name__
+                TRIG_F = {'sin': r'\int\sin x\,dx=-\cos x+C', 'cos': r'\int\cos x\,dx=\sin x+C',
+                          'tan': r'\int\tan x\,dx=-\ln|\cos x|+C'}
+                formula = TRIG_F.get(fname, formula)
+        except Exception: pass
+        pasos.append({'titulo': nombre, 'latex': formula})
+    try:
+        if t == 'PowerRule':
+            pasos.append({'titulo': '  Exponente', 'latex': rf'n = {_latex(steps.exp)}'})
+        elif t == 'ConstantTimesRule':
+            pasos.append({'titulo': '  Constante', 'latex': rf'c = {_latex(steps.constant)}'})
+            pasos += _parsear_integral_steps(steps.substep, x, vstr)
+        elif t == 'AddRule':
+            for s in steps.substeps:
+                pasos += _parsear_integral_steps(s, x, vstr)
+        elif t == 'URule':
+            u_expr = steps.u_func(x)
+            du = sp.diff(u_expr, x)
+            pasos.append({'titulo': '  Sustitución', 'latex': rf'u = {_latex(u_expr)}'})
+            pasos.append({'titulo': '  Diferencial', 'latex': rf'du = {_latex(du)}\, d{vstr}'})
+            pasos += _parsear_integral_steps(steps.substep, steps.u_var, str(steps.u_var))
+        elif t == 'PartsRule':
+            pasos.append({'titulo': '  Identificación',
+                         'latex': rf'u = {_latex(steps.u)},\quad dv = {_latex(steps.dv)}\,d{vstr}'})
+            pasos += _parsear_integral_steps(steps.v_step, x, vstr)
+    except Exception: pass
+    try:
+        pasos.append({'titulo': 'Antiderivada', 'latex': _latex(steps.result) + ' + C'})
+    except Exception: pass
+    return pasos
+
+
+def _pasos_integral(expr_str, var_str, a_str=None, b_str=None):
+    x = sp.Symbol(var_str)
+    expr = sp.sympify(expr_str)
+    pasos = [{'titulo': 'Expresión', 'latex': rf'\int {_latex(expr)}\, d{var_str}'}]
+    try:
+        from sympy.integrals.manualintegrate import integral_steps
+        pasos += _parsear_integral_steps(integral_steps(expr, x), x, var_str)
+    except Exception:
+        res = sp.integrate(expr, x)
+        pasos.append({'titulo': 'Antiderivada', 'latex': _latex(res) + ' + C'})
+    if a_str and b_str:
+        a, b = sp.sympify(a_str), sp.sympify(b_str)
+        try:
+            F = sp.integrate(expr, x)
+            Fb = sp.simplify(F.subs(x, b))
+            Fa = sp.simplify(F.subs(x, a))
+            res = sp.simplify(Fb - Fa)
+            pasos.append({'titulo': 'Teorema Fundamental del Cálculo',
+                         'latex': rf'F(b) - F(a) = F({_latex(b)}) - F({_latex(a)})'})
+            pasos.append({'titulo': 'Evaluación',
+                         'latex': rf'{_latex(Fb)} - \left({_latex(Fa)}\right) = {_latex(res)}'})
+        except Exception: pass
+    return pasos
+
+
+# ─── Derivar / Integrar (analítico) ────────────────────────
+
+@app.route('/api/derivar', methods=['POST'])
+def api_derivar():
+    d = request.json or {}
+    expr_str = d.get('expr', '').strip()
+    var_str  = (d.get('var', 'x') or 'x').strip()
+    orden    = max(1, min(10, int(d.get('orden', 1) or 1)))
+    if not expr_str:
+        return json_error('Ingresá una función.')
+    try:
+        var  = sp.Symbol(var_str)
+        expr = sp.sympify(expr_str)
+        res  = sp.simplify(sp.diff(expr, var, orden))
+        pasos = _pasos_derivada(expr_str, var_str, orden)
+        return jsonify({'latex_expr': _latex(expr), 'latex_result': _latex(res),
+                        'result_str': str(res), 'steps': pasos})
+    except Exception as e:
+        return json_error(str(e))
+
+
+@app.route('/api/integrar', methods=['POST'])
+def api_integrar():
+    d = request.json or {}
+    expr_str = d.get('expr', '').strip()
+    var_str  = (d.get('var', 'x') or 'x').strip()
+    a_str    = str(d.get('a', '')).strip()
+    b_str    = str(d.get('b', '')).strip()
+    if not expr_str:
+        return json_error('Ingresá una función.')
+    try:
+        var  = sp.Symbol(var_str)
+        expr = sp.sympify(expr_str)
+        if a_str and b_str:
+            res = sp.integrate(expr, (var, sp.sympify(a_str), sp.sympify(b_str)))
+            definida = True
+        else:
+            res = sp.integrate(expr, var)
+            definida = False
+        res = sp.simplify(res)
+        pasos = _pasos_integral(expr_str, var_str, a_str or None, b_str or None)
+        return jsonify({'latex_expr': _latex(expr), 'latex_result': _latex(res),
+                        'result_str': str(res), 'definida': definida, 'steps': pasos})
+    except Exception as e:
+        return json_error(str(e))
+
+
+# ─── MODO PARCIAL: Punto 1 — Comparativo Steffensen vs Newton ──
+
+@app.route('/api/parcial/punto1', methods=['POST'])
+def api_parcial_punto1():
+    d = request.json or {}
+    f_str = d.get('f', '').strip()
+    g_str = d.get('g', '').strip()
+    if not f_str:
+        return json_error('Ingresá f(x).')
+    try:
+        a = float(d['a']); b = float(d['b']); x0 = float(d['x0'])
+        tol_steff = float(d.get('tol_steff', 1e-6))
+        tol_newton = float(d.get('tol_newton', 1e-8))
+        max_iter = int(d.get('max_iter', 50))
+        forzar = bool(d.get('forzar', False))
+    except Exception as e:
+        return json_error(f'Parámetros inválidos: {e}')
+
+    plt.close('all')
+    output, _, error = run_capture(
+        metodos.comparar_steffensen_newton,
+        f_str, g_str, a, b, x0, tol_steff, tol_newton, max_iter, forzar
+    )
+    if error:
+        return json_error(error, 500)
+    return jsonify({'output': output, 'imagen': get_graph_b64()})
+
+
+# ─── MODO PARCIAL: Punto 2 — Lagrange + k + DF central ────────
+
+@app.route('/api/parcial/punto2', methods=['POST'])
+def api_parcial_punto2():
+    d = request.json or {}
+    try:
+        x_pts = [float(v.strip()) for v in d['x_puntos'].split(',')]
+        y_raw = [v.strip() for v in d['y_puntos'].split(',')]
+        idx_k = None
+        y_pts = []
+        for i, v in enumerate(y_raw):
+            if v.lower() in ('k', '?', ''):
+                idx_k = i
+                y_pts.append(0.0)
+            else:
+                y_pts.append(float(v))
+        if idx_k is None:
+            idx_k = int(d.get('idx_k', 2))
+        x_eval_df = float(d.get('x_eval_df', 2.5))
+        h_str = str(d.get('h_df', '')).strip()
+        h_df = float(h_str) if h_str else None
+    except Exception as e:
+        return json_error(f'Parámetros inválidos: {e}')
+
+    plt.close('all')
+    output, _, error = run_capture(
+        metodos.lagrange_con_k_y_df, x_pts, y_pts, idx_k, x_eval_df, h_df
+    )
+    if error:
+        return json_error(error, 500)
+    return jsonify({'output': output, 'imagen': get_graph_b64()})
+
+
+# ─── MODO PARCIAL: Punto 4a — Integral doble analítica ────────
+
+@app.route('/api/parcial/punto4a', methods=['POST'])
+def api_parcial_punto4a():
+    d = request.json or {}
+    f_str = d.get('funcion', '').strip()
+    var_x = d.get('var_x', 'x') or 'x'
+    var_y = d.get('var_y', 'y') or 'y'
+    if not f_str:
+        return json_error('Ingresá f(x,y).')
+    try:
+        a = d['a']; b = d['b']; c = d['c']; dv = d['d']
+    except KeyError as e:
+        return json_error(f'Falta el parámetro {e}')
+
+    output, _, error = run_capture(
+        metodos.integral_doble_analitica, f_str, var_x, var_y, a, b, c, dv
+    )
+    if error:
+        return json_error(error, 500)
+    return jsonify({'output': output, 'imagen': None})
+
+
+# ─── MODO PARCIAL: Punto 4b — Demostración 1/√n ───────────────
+
+@app.route('/api/parcial/punto4b', methods=['POST'])
+def api_parcial_punto4b():
+    d = request.json or {}
+    f_str = d.get('funcion', '').strip()
+    if not f_str:
+        return json_error('Ingresá f(x,y).')
+    _, f_num, err = parse_funcion(f_str, variables=('x', 'y'))
+    if err:
+        return json_error(f'Error en f(x,y): {err}')
+    try:
+        a = float(d['a']); b = float(d['b']); c = float(d['c']); dv = float(d['d'])
+        n = int(d.get('n', 10000))
+        seed = int(d.get('seed', 0))
+        confianza = float(d.get('confianza', 95))
+    except Exception as e:
+        return json_error(f'Parámetros inválidos: {e}')
+
+    plt.close('all')
+    output, _, error = run_capture(
+        metodos.demostracion_error_montecarlo_doble,
+        f_num, a, b, c, dv, n, seed, confianza
+    )
+    if error:
+        return json_error(error, 500)
+    return jsonify({'output': output, 'imagen': None})
+
+
+# ─── MODO PARCIAL: Punto 5 — EDO Euler + RK4 ──────────────────
+
+@app.route('/api/parcial/punto5', methods=['POST'])
+def api_parcial_punto5():
+    d = request.json or {}
+    f_str = d.get('funcion', '').strip()
+    var_x = d.get('var_x', 'x') or 'x'
+    var_y = d.get('var_y', 'y') or 'y'
+    if not f_str:
+        return json_error('Ingresá f(x, y).')
+    try:
+        # Permitir expresiones simbólicas (pi, e, fracciones) en todos los inputs
+        x0_expr = sp.sympify(str(d['x0']).strip())
+        y0_expr = sp.sympify(str(d['y0']).strip())
+        x_final_expr = sp.sympify(str(d['x_final']).strip())
+        h_expr = sp.sympify(str(d['h']).strip())
+        x0 = float(x0_expr.evalf())
+        y0 = float(y0_expr.evalf())
+        x_final = float(x_final_expr.evalf())
+        h = float(h_expr.evalf())
+        # display strings con π/e
+        x0_sym = metodos.pretty(x0_expr)
+        y0_sym = metodos.pretty(y0_expr)
+        x_final_sym = metodos.pretty(x_final_expr)
+        h_sym = metodos.pretty(h_expr)
+    except Exception as e:
+        return json_error(f'Parámetros inválidos: {e}')
+
+    plt.close('all')
+    output, _, error = run_capture(
+        metodos.edo_euler_rk4, f_str, x0, y0, x_final, h, var_x, var_y,
+        x_final_sym, h_sym, x0_expr, y0_expr
+    )
+    if error:
+        return json_error(error, 500)
+    return jsonify({'output': output, 'imagen': get_graph_b64()})
+
+
+# ─── Convertir a LaTeX ──────────────────────────────────────
+
+@app.route('/api/to_latex', methods=['POST'])
+def api_to_latex():
+    d = request.json or {}
+    expr_str = d.get('expr', '').strip()
+    if not expr_str:
+        return jsonify({'latex': ''})
+    try:
+        expr = sp.sympify(expr_str)
+        return jsonify({'latex': _latex(expr)})
+    except Exception:
+        return jsonify({'error': 'invalid'}), 400
+
+
 # ─── Arranque ───────────────────────────────────────────────
 
 def abrir_navegador():
@@ -415,4 +814,4 @@ def abrir_navegador():
 
 if __name__ == '__main__':
     threading.Timer(1.2, abrir_navegador).start()
-    app.run(debug=False)
+    app.run(debug=False, threaded=True)
