@@ -1172,8 +1172,8 @@
             <input class="math-input" type="text" id="ait-f" placeholder="2*x*cos(x) - (x-2)**2" />
           </div>
           <div class="col-half">
-            <label>g(x) — función de iteración</label>
-            <input class="math-input" type="text" id="ait-g" placeholder="((x-2)**2) / (2*cos(x))" />
+            <label>g(x) — función de iteración <small>(opcional — se calcula automáticamente)</small></label>
+            <input class="math-input" type="text" id="ait-g" placeholder="cos(x)  ← dejar vacío para auto" />
           </div>
           <div class="col-sm">
             <label>a (Bolzano)</label>
@@ -1225,7 +1225,7 @@
   <div class="panel" id="panel-newton_raphson">
     <div class="panel-header">
       <div class="panel-title">Newton-Raphson</div>
-      <div class="panel-desc">Convergencia cuadrática por tangentes. Derivada calculada automáticamente si no se provee.</div>
+      <div class="panel-desc">Convergencia cuadrática por tangentes. Derivada calculada automáticamente. Si dejás x₀ vacío, calculá con [a, b] + Bolzano.</div>
     </div>
     <div class="card">
       <div class="card-hdr">⚙ Parámetros</div>
@@ -1233,15 +1233,23 @@
         <div class="row">
           <div class="col-half">
             <label>f(x)</label>
-            <input class="math-input" type="text" id="nr-f" placeholder="2*x*cos(x) - (x-2)**2" />
+            <input class="math-input" type="text" id="nr-f" placeholder="x**3 - 3*x - 4" />
           </div>
           <div class="col-half">
             <label>f'(x) <small>(opcional — se deriva automáticamente)</small></label>
-            <input class="math-input" type="text" id="nr-df" placeholder="2*cos(x) - 2*x*sin(x) - 2*(x-2)" />
+            <input class="math-input" type="text" id="nr-df" placeholder="3*x**2 - 3" />
           </div>
           <div class="col-sm">
-            <label>x₀ semilla</label>
-            <input type="number" step="any" id="nr-x0" placeholder="1.0" />
+            <label>a <small>(Bolzano)</small></label>
+            <input type="number" step="any" id="nr-a" placeholder="0" />
+          </div>
+          <div class="col-sm">
+            <label>b <small>(Bolzano)</small></label>
+            <input type="number" step="any" id="nr-b" placeholder="3" />
+          </div>
+          <div class="col-sm">
+            <label>x₀ <small>(vacío = auto)</small></label>
+            <input type="number" step="any" id="nr-x0" placeholder="auto" />
           </div>
           <div class="col-sm">
             <label>Tolerancia</label>
@@ -1406,7 +1414,7 @@
   <div class="panel" id="panel-newton_cotes">
     <div class="panel-header">
       <div class="panel-title">Newton-Cotes</div>
-      <div class="panel-desc">Trapecio, Simpson 1/3 y Simpson 3/8 compuestos. Selección automática por paridad de n.</div>
+      <div class="panel-desc">Rectángulo, Trapecio, Simpson 1/3 y 3/8 compuestos. Selección automática por paridad de n.</div>
     </div>
     <div class="card">
       <div class="card-hdr">⚙ Parámetros</div>
@@ -1432,6 +1440,7 @@
             <label>Método <small>(opc.)</small></label>
             <select id="nc-metodo">
               <option value="">Auto (por paridad de n)</option>
+              <option value="rectangulo">Rectángulo (punto medio)</option>
               <option value="trapecio">Trapecio</option>
               <option value="simpson13">Simpson 1/3</option>
               <option value="simpson38">Simpson 3/8</option>
@@ -1440,6 +1449,16 @@
           <div class="col-sm">
             <label>ξ para error <small>(opc.)</small></label>
             <input type="number" step="any" id="nc-xi" placeholder="0.5" />
+          </div>
+          <div class="col-sm">
+            <label>Verificar error &lt; <small>(%, opc.)</small></label>
+            <input type="number" step="any" id="nc-err-pct" placeholder="1" />
+          </div>
+          <div class="col" style="display:flex;align-items:flex-end;padding-bottom:2px">
+            <label class="radio-label">
+              <input type="checkbox" id="nc-comparar-simpson" />
+              Comparar con Simpson 1/3
+            </label>
           </div>
         </div>
         <div style="margin-top:16px">
@@ -1538,6 +1557,7 @@
       <div class="card-body">
         <div class="row">
           <div class="col-sm"><label>n puntos</label><input type="number" id="mc-pi-n" value="10000" /></div>
+          <div class="col-sm"><label>Repeticiones</label><input type="number" id="mc-pi-reps" value="10" min="1" /></div>
           <div class="col-sm"><label>Semilla <small>(opc.)</small></label><input type="number" id="mc-pi-sem" placeholder="42" /></div>
         </div>
       </div>
@@ -1552,9 +1572,10 @@
             <input class="math-input" type="text" id="mc-r-fp" placeholder="x**2" /></div>
           <div class="col-half"><label>g(x) — Techo</label>
             <input class="math-input" type="text" id="mc-r-gt" placeholder="sqrt(x)" /></div>
-          <div class="col-sm"><label>a</label><input type="number" step="any" id="mc-r-a" value="0" /></div>
-          <div class="col-sm"><label>b</label><input type="number" step="any" id="mc-r-b" value="1" /></div>
+          <div class="col-sm"><label>a <small>(opc.)</small></label><input type="number" step="any" id="mc-r-a" placeholder="auto" /></div>
+          <div class="col-sm"><label>b <small>(opc.)</small></label><input type="number" step="any" id="mc-r-b" placeholder="auto" /></div>
           <div class="col-sm"><label>n</label><input type="number" id="mc-r-n" value="10000" /></div>
+          <div class="col-sm"><label>Repeticiones</label><input type="number" id="mc-r-reps" value="10" min="1" /></div>
           <div class="col-sm"><label>Semilla <small>(opc.)</small></label><input type="number" id="mc-r-sem" placeholder="42" /></div>
         </div>
       </div>
@@ -1655,8 +1676,12 @@
   <!-- ═══ PUNTO 2 — Lagrange con k + DF central ═══ -->
   <div class="panel" id="panel-p2">
     <div class="panel-header">
-      <div class="panel-title">📚 Punto 2 — Lagrange con nodo incógnito + DF central</div>
-      <div class="panel-desc">Construye el polinomio interpolante excluyendo un nodo (con valor "k"), halla k evaluando, después aplica diferencias finitas centrales sobre la tabla generada por el polinomio. Compara con la derivada analítica.</div>
+      <div class="panel-title">📚 Punto 2 — Lagrange + DF central</div>
+      <div class="panel-desc">
+        Dos variantes en un solo botón:<br>
+        <strong>A — Nodo incógnito (k):</strong> dejá <code>f(x)</code> y <code>ξ</code> vacíos. Poné <code>k</code> o <code>?</code> en el nodo desconocido del campo <code>y</code>.<br>
+        <strong>B — f(x) conocida:</strong> cargá <code>f(x)</code> y <code>ξ</code>. Los <code>y</code> se auto-calculan desde <code>f</code>. Se agregan error local + cota de error global.
+      </div>
     </div>
     <div class="card">
       <div class="card-hdr">⚙ Datos del enunciado</div>
@@ -1664,19 +1689,27 @@
         <div class="row">
           <div class="col-half">
             <label>x (nodos, separados por coma)</label>
-            <input type="text" id="p2-x" placeholder="0, 1, 2, 3, 4" />
+            <input type="text" id="p2-x" placeholder="0, 0.5, 1, 1.5" />
           </div>
           <div class="col-half">
-            <label>y (poné <code>k</code> o <code>?</code> en el nodo desconocido)</label>
-            <input type="text" id="p2-y" placeholder="2, 6, k, 12, 16" />
+            <label>y (vacío si das f(x); o <code>k</code>/<code>?</code> en el incógnito)</label>
+            <input type="text" id="p2-y" placeholder="(opcional si das f(x))" />
+          </div>
+          <div class="col-half">
+            <label>f(x) <span style="color:#9ca3af">— solo Variante B</span></label>
+            <input class="math-input" type="text" id="p2-f" placeholder="sin(pi*x)" />
           </div>
           <div class="col-sm">
-            <label>x para evaluar f'(x)</label>
-            <input type="number" step="any" id="p2-x-eval" placeholder="2.5" />
+            <label>ξ <span style="color:#9ca3af">— solo Variante B</span></label>
+            <input type="number" step="any" id="p2-xi" placeholder="0.45" />
+          </div>
+          <div class="col-sm">
+            <label>x para f'(x)</label>
+            <input type="number" step="any" id="p2-x-eval" placeholder="0.75" />
           </div>
           <div class="col-sm">
             <label>h (paso DF)</label>
-            <input type="number" step="any" id="p2-h" placeholder="0.5" />
+            <input type="number" step="any" id="p2-h" placeholder="0.25" />
           </div>
         </div>
         <div style="margin-top:16px">
@@ -2204,6 +2237,7 @@ async function calcAitken() {
 async function calcNR() {
   return post('/api/newton_raphson', {
     funcion: v('nr-f'), df: v('nr-df'),
+    a: v('nr-a'), b: v('nr-b'),
     x0: v('nr-x0'), tol: v('nr-tol'), max_iter: v('nr-maxiter')
   });
 }
@@ -2229,7 +2263,9 @@ async function calcDF() {
 async function calcNC() {
   return post('/api/newton_cotes', {
     funcion: v('nc-f'), a: v('nc-a'), b: v('nc-b'),
-    n: v('nc-n'), metodo: v('nc-metodo'), xi_eval: v('nc-xi')
+    n: v('nc-n'), metodo: v('nc-metodo'), xi_eval: v('nc-xi'),
+    verificar_error_pct: v('nc-err-pct'),
+    comparar_simpson: document.getElementById('nc-comparar-simpson').checked
   });
 }
 
@@ -2253,11 +2289,11 @@ async function calcMC() {
       semilla: v('mc-e-sem')
     });
   if (tipo === 'pi')
-    return post('/api/montecarlo', { tipo, n: v('mc-pi-n'), semilla: v('mc-pi-sem') });
+    return post('/api/montecarlo', { tipo, n: v('mc-pi-n'), repeticiones: v('mc-pi-reps'), semilla: v('mc-pi-sem') });
   if (tipo === 'rechazo')
     return post('/api/montecarlo', {
       tipo, f_piso: v('mc-r-fp'), g_techo: v('mc-r-gt'),
-      a: v('mc-r-a'), b: v('mc-r-b'), n: v('mc-r-n'), semilla: v('mc-r-sem')
+      a: v('mc-r-a'), b: v('mc-r-b'), n: v('mc-r-n'), repeticiones: v('mc-r-reps'), semilla: v('mc-r-sem')
     });
 }
 
@@ -2275,6 +2311,7 @@ async function calcP1() {
 async function calcP2() {
   return post('/api/parcial/punto2', {
     x_puntos: v('p2-x'), y_puntos: v('p2-y'),
+    funcion: v('p2-f'), xi_error: v('p2-xi'),
     x_eval_df: v('p2-x-eval'), h_df: v('p2-h')
   });
 }

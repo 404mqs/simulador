@@ -253,6 +253,88 @@ def _buscar_g_desde_f(f_sym, x, x0):
         except Exception:
             continue
 
+    # --- Estrategia 4: Despeje via funcion inversa ---
+    # Si un termino es c*trans(u(x)) con trans en {ln, exp, sin, cos, tan, sqrt}
+    # y u(x) lineal en x, despejamos x aplicando la inversa.
+    INVERSAS = [
+        (sp.log,  lambda v: sp.exp(v),    'ln',     'exp'),
+        (sp.exp,  lambda v: sp.log(v),    'exp',    'ln'),
+        (sp.sin,  lambda v: sp.asin(v),   'sin',    'arcsin'),
+        (sp.cos,  lambda v: sp.acos(v),   'cos',    'arccos'),
+        (sp.tan,  lambda v: sp.atan(v),   'tan',    'arctan'),
+        (sp.sinh, lambda v: sp.asinh(v),  'sinh',   'arcsinh'),
+        (sp.cosh, lambda v: sp.acosh(v),  'cosh',   'arccosh'),
+        (sp.tanh, lambda v: sp.atanh(v),  'tanh',   'arctanh'),
+    ]
+    for fn_directa, fn_inversa, nombre_dir, nombre_inv in INVERSAS:
+        for i, t in enumerate(terms):
+            try:
+                coeff, rest_factor = t.as_coeff_Mul()
+                if not isinstance(rest_factor, fn_directa):
+                    continue
+                if coeff.has(x):
+                    continue
+                u_inner = rest_factor.args[0]
+                if not u_inner.has(x):
+                    continue
+                poly = sp.Poly(sp.expand(u_inner), x)
+                if poly.degree() != 1:
+                    continue
+                a_lin, b_lin = poly.all_coeffs()
+                otros_term = [terms[j] for j in range(len(terms)) if j != i]
+                resto = sp.Add(*otros_term) if otros_term else sp.Integer(0)
+                rhs = sp.simplify(-resto / coeff)
+                u_value = fn_inversa(rhs)
+                g = sp.simplify((u_value - b_lin) / a_lin)
+                lip = lipschitz(g)
+                pasos = [
+                    f"  Partimos de f(x) = 0:",
+                    f"    {pretty(f_sym)} = 0",
+                    f"  Aislamos el termino con {nombre_dir}:",
+                    f"    {pretty(t)} = {pretty(-resto)}",
+                    f"  Aplicamos la inversa ({nombre_inv}) a ambos lados:",
+                    f"    {pretty(u_inner)} = {nombre_inv}({pretty(rhs)})",
+                    f"  Despejamos x:",
+                    f"    x = {pretty(g)}",
+                    f"  g(x) = {pretty(g)}",
+                ]
+                candidatas.append((g, pasos, lip))
+            except Exception:
+                continue
+
+    # --- Estrategia 5: Fallback universal g(x) = x + alpha * f(x) ---
+    # Para cualquier f derivable, g(x) = x + alpha*f(x) tiene los mismos puntos
+    # fijos que las raices de f. Eligiendo alpha bien, |g'(x0)| < 1.
+    try:
+        df_sym_local = sp.diff(f_sym, x)
+        df_lambdified = sp.lambdify(x, df_sym_local, 'numpy')
+        df_x0_val = float(df_lambdified(x0f))
+        if math.isfinite(df_x0_val):
+            alphas = [(sp.Integer(-1), "Restamos f(x):  g(x) = x - f(x)"),
+                      (sp.Integer(1),  "Sumamos f(x):  g(x) = x + f(x)")]
+            if abs(df_x0_val) > 1e-10:
+                a_newton = round(-1.0 / df_x0_val, 6)
+                alphas.append((sp.Float(a_newton),
+                               f"Tomamos alpha = -1/f'(x0) ~ {a_newton:.4f} (forma optima)"))
+            for alpha, descripcion in alphas:
+                try:
+                    g = sp.simplify(x + alpha * f_sym)
+                    lip = lipschitz(g)
+                    if lip is None:
+                        continue
+                    pasos = [
+                        f"  Partimos de f(x) = 0:",
+                        f"    {pretty(f_sym)} = 0",
+                        f"  {descripcion}",
+                        f"    x = x + ({alpha})*({pretty(f_sym)})",
+                        f"  g(x) = {pretty(g)}",
+                    ]
+                    candidatas.append((g, pasos, lip))
+                except Exception:
+                    continue
+    except Exception:
+        pass
+
     if not candidatas:
         print("\n  ⚠️  No se encontro g(x) automaticamente. Ingresala manualmente.")
         return None, None
@@ -387,6 +469,138 @@ def newton_raphson(f, df, x0, tol=1e-8, max_iter=50):
 
     print("\n⚠️ Se alcanzó el número máximo de iteraciones sin converger.")
     return xi
+
+
+def _scan_x0_redondo(f_num, a, b):
+    """
+    Escanea [a,b] con pasos redondos y devuelve (x0, scan_list, subintervalo).
+    scan_list: [(x, f(x)), ...]
+    subintervalo: (x_left, x_right) donde ocurre el cambio de signo, o None.
+    """
+    rng = b - a
+    if rng <= 1:
+        step = 0.1
+    elif rng <= 4:
+        step = 0.5
+    else:
+        step = 1.0
+
+    pts = []
+    x = float(a)
+    while x <= float(b) + 1e-10:
+        pts.append(round(x, 8))
+        x += step
+    if not pts or abs(pts[-1] - float(b)) > 1e-10:
+        pts.append(float(b))
+
+    scan = []
+    for p in pts:
+        try:
+            scan.append((p, float(f_num(p))))
+        except Exception:
+            pass
+
+    # Buscar primer cambio de signo
+    for i in range(len(scan) - 1):
+        x1, f1 = scan[i]
+        x2, f2 = scan[i + 1]
+        if f1 * f2 <= 0:
+            x0 = x1 if abs(f1) <= abs(f2) else x2
+            return x0, scan, (x1, x2), step
+    # Sin cambio de signo, devolver el de menor |f|
+    best = min(scan, key=lambda t: abs(t[1]))
+    return best[0], scan, None, step
+
+
+def newton_raphson_elaborado(f_num, df_num, x0=None, tol=1e-8, max_iter=50,
+                              f_pretty=None, df_pretty=None, a=None, b=None):
+    """Newton-Raphson con output elaborado (para copiar al examen).
+    Si x0 es None y se proveen a y b, calcula x0 automáticamente con scan redondo.
+    """
+    W = 72
+    print("█" * W)
+    print("  NEWTON-RAPHSON — Raíz con 8 cifras significativas")
+    print("█" * W)
+    if f_pretty:
+        print(f"\n  f(x)  = {f_pretty}")
+    if df_pretty:
+        print(f"  f'(x) = {df_pretty}   (derivada simbólica)")
+
+    # Bolzano
+    if a is not None and b is not None:
+        print(f"\n{'═'*W}")
+        print(f"  PASO 1) VERIFICACIÓN DE BOLZANO en [{a}, {b}]")
+        print(f"{'═'*W}")
+        fa, fb = f_num(float(a)), f_num(float(b))
+        prod = fa * fb
+        print(f"\n  f({a}) = {fa:.8f}")
+        print(f"  f({b}) = {fb:.8f}")
+        print(f"  f({a}) · f({b}) = {prod:.4e}")
+        if prod < 0:
+            print(f"  ✅ Cambio de signo → existe al menos una raíz en [{a}, {b}]")
+        else:
+            print(f"  ⚠️  Sin cambio de signo — la raíz puede no estar en ese intervalo")
+
+    # Semilla
+    print(f"\n{'═'*W}")
+    print("  PASO 2) SELECCIÓN DE SEMILLA x₀")
+    print(f"{'═'*W}")
+
+    sub = None
+    if x0 is None and a is not None and b is not None:
+        # Scan de puntos redondos
+        x0, scan, sub, step = _scan_x0_redondo(f_num, a, b)
+        fmt_step = int(step) if step == int(step) else step
+        print(f"\n  Evaluamos f en puntos redondos de [{a}, {b}] (paso = {fmt_step}):\n")
+        print(f"  {'x':>8}  │  {'f(x)':>14}  │  signo")
+        print(f"  {'─'*8}──┼──{'─'*14}──┼──{'─'*6}")
+        for xi, fxi in scan:
+            signo = "(+)" if fxi > 0 else "(-)"
+            marker = "  ← cambio de signo" if sub and abs(xi - sub[1]) < 1e-9 and fxi * f_num(sub[0]) <= 0 else ""
+            xi_str = int(xi) if xi == int(xi) else xi
+            print(f"  {xi_str!s:>8}  │  {fxi:>14.8f}  │  {signo}{marker}")
+        if sub:
+            s0, s1 = sub
+            s0d = int(s0) if s0 == int(s0) else s0
+            s1d = int(s1) if s1 == int(s1) else s1
+            print(f"\n  Cambio de signo entre x={s0d} y x={s1d} → raíz en [{s0d}, {s1d}]")
+            x0d = int(x0) if x0 == int(x0) else x0
+            print(f"  Elegimos  x₀ = {x0d}  (|f({x0d})| = {abs(f_num(x0)):.4f})")
+        else:
+            x0d = int(x0) if x0 == int(x0) else x0
+            print(f"\n  No se detectó cambio de signo claro; elegimos el punto de menor |f|:")
+            print(f"  x₀ = {x0d}")
+    elif x0 is not None:
+        x0d = int(x0) if x0 == int(x0) else x0
+        print(f"\n  x₀ = {x0d}  (ingresada manualmente)")
+
+    fx0  = f_num(x0)
+    dfx0 = df_num(x0)
+    x0d  = int(x0) if float(x0) == int(x0) else x0
+    print(f"\n  f(x₀)  = f({x0d}) = {fx0:.8f}")
+    print(f"  f'(x₀) = f'({x0d}) = {dfx0:.8f}  {'(≠ 0 ✅)' if abs(dfx0) > 1e-12 else '(= 0 ⚠️)'}")
+    print(f"\n  Fórmula iterativa:   x_{{n+1}} = xₙ - f(xₙ) / f'(xₙ)")
+    print(f"  Criterio de parada:  |x_{{n+1}} - xₙ| < {tol}")
+
+    print(f"\n{'═'*W}")
+    print("  PASO 3) ITERACIONES")
+    print(f"{'═'*W}\n")
+    raiz = newton_raphson(f_num, df_num, x0, tol, max_iter)
+
+    if raiz is not None:
+        print(f"\n{'═'*W}")
+        print("  RESULTADO FINAL")
+        print(f"{'═'*W}")
+        print(f"  Raíz:          x* = {raiz:.8f}")
+        print(f"  Verificación:  f({raiz:.8f}) = {f_num(raiz):.4e}  (≈ 0 ✅)")
+        print(f"  Criterio:      ε = {tol}")
+        print(f"  Convergencia:  CUADRÁTICA (orden 2) — el error se eleva al cuadrado")
+        print()
+        if a is not None and b is not None:
+            print(f"  CONCLUSIÓN: La raíz de f(x) en [{a}, {b}] es  x* ≈ {raiz:.8f}")
+        else:
+            print(f"  CONCLUSIÓN: La raíz de f(x) es  x* ≈ {raiz:.8f}")
+    return raiz
 
 
 # ═══════════════════════════════════════════════════════════
@@ -702,7 +916,8 @@ def reporte_maestro(data_input, punto_x, h_val, orden=2,
 #  NEWTON-COTES
 # ═══════════════════════════════════════════════════════════
 
-def reporte_newton_cotes(funcion_texto, a, b, n, metodo=None, xi_eval=None):
+def reporte_newton_cotes(funcion_texto, a, b, n, metodo=None, xi_eval=None,
+                          verificar_error_pct=None, comparar_simpson=False):
     x_sym = sp.symbols('x')
     f_sym = sp.sympify(funcion_texto)
     f_num = sp.lambdify(x_sym, f_sym, 'numpy')
@@ -741,6 +956,11 @@ def reporte_newton_cotes(funcion_texto, a, b, n, metodo=None, xi_eval=None):
             razon = "n es impar (Aproximación lineal)"
     else:
         razon = "Selección manual del usuario"
+
+    # Para rectangulo los puntos de evaluación son los puntos medios, no los extremos
+    if metodo.lower() == "rectangulo":
+        mid_x = np.array([a + (i + 0.5) * h for i in range(n)])
+        mid_y = np.array([float(f_num(xi)) for xi in mid_x], dtype=float)
 
     metodo = metodo.lower()
     formula_t = ""
@@ -812,8 +1032,22 @@ def reporte_newton_cotes(funcion_texto, a, b, n, metodo=None, xi_eval=None):
         integral_aprox = (3 * h / 8) * sum(c * y for c, y in zip(coefs, puntos_y))
         sustitucion = f"(3·{h:.4f}/8) * [{' + '.join(partes_num)}]"
 
+    elif metodo == "rectangulo":
+        nombre = "Regla del Rectángulo (Punto Medio)"
+
+        def _sub(i): return "".join([chr(0x2080 + int(d)) for d in str(i)])
+        if n <= 6:
+            str_t_pts = " + ".join([f"f(x{_sub(i)}½)" for i in range(n)])
+        else:
+            str_t_pts = " + ".join([f"f(x{_sub(i)}½)" for i in range(3)]) + f" + ... + f(x{_sub(n-1)}½)"
+        formula_t = f"I ≈ h · [{str_t_pts}]"
+
+        str_vals = " + ".join([f"{v:.6f}" for v in mid_y])
+        integral_aprox = h * np.sum(mid_y)
+        sustitucion = f"{h:.6f} · ({str_vals})"
+
     else:
-        raise ValueError(f"Método desconocido: {metodo}. Use: trapecio, simpson13, simpson38")
+        raise ValueError(f"Método desconocido: {metodo}. Use: trapecio, simpson13, simpson38, rectangulo")
 
     print(f"{'='*65}")
     print(f"SISTEMA DE INTEGRACIÓN NEWTON-COTES")
@@ -825,10 +1059,25 @@ def reporte_newton_cotes(funcion_texto, a, b, n, metodo=None, xi_eval=None):
     print(f"{'-'*65}")
     print(f"Fórmula Teórica:\n  {formula_t}")
     print(f"\nSustitución Numérica:\n  {sustitucion}")
+
+    # Para rectángulo: tabla de puntos medios
+    if metodo == "rectangulo":
+        print(f"\nTabla de puntos medios:")
+        print(f"  {'i':>3}  │  {'xᵢ₊₁/₂':>10}  │  {'f(xᵢ₊₁/₂)':>14}")
+        print(f"  {'─'*3}──┼──{'─'*10}──┼──{'─'*14}")
+        for i, (xi, yi) in enumerate(zip(mid_x, mid_y)):
+            print(f"  {i:>3}  │  {xi:>10.6f}  │  {yi:>14.6f}")
+        print(f"  {'─'*3}──┴──{'─'*10}──┴──{'─'*14}")
+        print(f"  Suma = {np.sum(mid_y):.6f}")
+        print(f"  I ≈ {h:.6f} · {np.sum(mid_y):.6f}")
+
     print(f"{'-'*65}")
+    error_abs = abs(valor_real - integral_aprox)
+    error_rel_pct = abs(error_abs / valor_real * 100) if abs(valor_real) > 1e-15 else 0.0
     print(f"RESULTADO APROXIMADO: {integral_aprox:.10f}")
     print(f"RESULTADO REAL (E):   {valor_real:.10f}")
-    print(f"ERROR ABSOLUTO (Ea):  {abs(valor_real - integral_aprox):.12f}")
+    print(f"ERROR ABSOLUTO (Ea):  {error_abs:.12f}")
+    print(f"ERROR RELATIVO:       {error_rel_pct:.6f}%")
 
     if xi_eval is not None:
         print(f"{'='*65}")
@@ -903,6 +1152,76 @@ def reporte_newton_cotes(funcion_texto, a, b, n, metodo=None, xi_eval=None):
             print(f"      E38 = ({coef:.6f}) · ({h4:.6f}) · ({val_d:.6f})")
             print(f"\n[5] Resultado:")
             print(f"      🚀  E38 = {et:.8f}")
+
+    # ─── Verificación de error relativo ────────────────────
+    n2_aprox = None
+    if verificar_error_pct is not None:
+        print(f"\n{'─'*65}")
+        print(f"VERIFICACIÓN: ¿Error relativo < {verificar_error_pct}%?")
+        if error_rel_pct <= verificar_error_pct:
+            print(f"  ✅ {error_rel_pct:.4f}% ≤ {verificar_error_pct}%  → Tolerancia cumplida con n={n}")
+        else:
+            print(f"  ❌ {error_rel_pct:.4f}% > {verificar_error_pct}%  → Reintentando con n={2*n}...")
+            n2 = 2 * n
+            h2 = (b - a) / n2
+            if metodo == "rectangulo":
+                mid2 = np.array([a + (i + 0.5) * h2 for i in range(n2)])
+                n2_aprox = h2 * np.sum([float(f_num(xi)) for xi in mid2])
+            elif metodo == "trapecio":
+                py2 = np.array([float(f_num(xi)) for xi in np.linspace(a, b, n2+1)])
+                n2_aprox = (h2/2) * (py2[0] + 2*np.sum(py2[1:-1]) + py2[-1])
+            elif metodo in ("simpson13", "simpson38"):
+                py2 = np.array([float(f_num(xi)) for xi in np.linspace(a, b, n2+1)])
+                if metodo == "simpson13":
+                    n2_aprox = (h2/3)*(py2[0]+4*np.sum(py2[1:-1:2])+2*np.sum(py2[2:-1:2])+py2[-1])
+                else:
+                    coefs2 = [1 if (i==0 or i==n2) else (2 if i%3==0 else 3) for i in range(n2+1)]
+                    n2_aprox = (3*h2/8)*sum(c*y for c,y in zip(coefs2,py2))
+            if n2_aprox is not None:
+                e2_abs = abs(valor_real - n2_aprox)
+                e2_pct = abs(e2_abs / valor_real * 100) if abs(valor_real) > 1e-15 else 0.0
+                print(f"\n  n={n2}, h={h2:.6f}")
+                print(f"  RESULTADO con n={n2}: {n2_aprox:.10f}")
+                print(f"  ERROR ABSOLUTO:       {e2_abs:.12f}")
+                print(f"  ERROR RELATIVO:       {e2_pct:.6f}%")
+                if e2_pct <= verificar_error_pct:
+                    print(f"  ✅ {e2_pct:.4f}% ≤ {verificar_error_pct}%  → Tolerancia cumplida con n={n2}")
+                else:
+                    print(f"  ⚠️  Aún supera {verificar_error_pct}% con n={n2}")
+
+    # ─── Comparación con Simpson 1/3 ───────────────────────
+    if comparar_simpson and metodo != "simpson13":
+        n_s = n if n % 2 == 0 else n + 1
+        h_s = (b - a) / n_s
+        py_s = np.array([float(f_num(xi)) for xi in np.linspace(a, b, n_s+1)])
+        simp_aprox = (h_s/3)*(py_s[0]+4*np.sum(py_s[1:-1:2])+2*np.sum(py_s[2:-1:2])+py_s[-1])
+        simp_err_abs = abs(valor_real - simp_aprox)
+        simp_err_pct = abs(simp_err_abs / valor_real * 100) if abs(valor_real) > 1e-15 else 0.0
+
+        print(f"\n{'═'*65}")
+        print(f"COMPARACIÓN: {nombre}  vs  Simpson 1/3 (n={n_s})")
+        print(f"{'═'*65}")
+        print(f"\n  Simpson 1/3 (n={n_s}, h={h_s:.6f}):")
+        print(f"    I ≈ (h/3)·[f(x₀) + 4·Σf(impares) + 2·Σf(pares) + f(xₙ)]")
+        print(f"    Resultado: {simp_aprox:.10f}")
+        print(f"    Error abs: {simp_err_abs:.12f}  |  Error rel: {simp_err_pct:.6f}%")
+
+        nombre_corto = "Rectángulo" if metodo == "rectangulo" else metodo.capitalize()
+        print(f"\n{'─'*58}")
+        print(f"  TABLA COMPARATIVA")
+        print(f"{'─'*58}")
+        print(f"  {'Método':<14}  {'n':>4}  {'Resultado':>14}  {'Err. rel.':>10}")
+        print(f"  {'─'*14}──{'─'*4}──{'─'*14}──{'─'*10}")
+        print(f"  {nombre_corto:<14}  {n:>4}  {integral_aprox:>14.8f}  {error_rel_pct:>9.4f}%")
+        if n2_aprox is not None:
+            e2p = abs((valor_real-n2_aprox)/valor_real*100) if abs(valor_real)>1e-15 else 0.0
+            print(f"  {nombre_corto:<14}  {2*n:>4}  {n2_aprox:>14.8f}  {e2p:>9.4f}%")
+        print(f"  {'Simpson 1/3':<14}  {n_s:>4}  {simp_aprox:>14.8f}  {simp_err_pct:>9.4f}%")
+        print(f"  {'─'*14}──{'─'*4}──{'─'*14}──{'─'*10}")
+        print(f"\n  CONVERGENCIA:")
+        print(f"  • {nombre_corto}: O(h²) — el error se divide ~4 al duplicar n")
+        print(f"  • Simpson 1/3: O(h⁴) — el error se divide ~16 al duplicar n")
+        print(f"  → Simpson converge significativamente más rápido")
 
     print(f"{'='*65}\n")
     return integral_aprox
@@ -981,6 +1300,39 @@ class SimuladorMontecarlo:
         plt.grid(True, linestyle='--', alpha=0.4)
 
         return pi_estimado
+
+    def estimar_pi_multi_run(self, n_tiros=10000, repeticiones=10):
+        PI_REAL = math.pi
+        resultados = []
+        W = 65
+        print("█" * W)
+        print("  ESTIMACIÓN DE π — MONTECARLO (Multi-corrida)")
+        print("█" * W)
+        print(f"\n  Modelo: Círculo radio 1 centrado en origen")
+        print(f"  Cuadrado: [-1,1] × [-1,1]  →  π ≈ 4 × (aciertos / n)")
+        print(f"  n por corrida: {n_tiros:,}  |  Repeticiones: {repeticiones}\n")
+        print(f"  {'Corrida':>7}  │  {'n':>8}  │  {'π estimado':>12}  │  {'Error abs':>11}  │  {'Error %':>8}")
+        print(f"  {'─'*7}──┼──{'─'*8}──┼──{'─'*12}──┼──{'─'*11}──┼──{'─'*8}")
+        for i in range(repeticiones):
+            x = np.random.uniform(-1, 1, n_tiros)
+            y = np.random.uniform(-1, 1, n_tiros)
+            aciertos = int(np.sum(x**2 + y**2 <= 1))
+            pi_est = 4 * aciertos / n_tiros
+            err_abs = abs(pi_est - PI_REAL)
+            err_pct = err_abs / PI_REAL * 100
+            resultados.append(pi_est)
+            print(f"  {i+1:>7}  │  {n_tiros:>8,}  │  {pi_est:>12.8f}  │  {err_abs:>11.8f}  │  {err_pct:>7.4f}%")
+        promedio = float(np.mean(resultados))
+        std = float(np.std(resultados))
+        err_prom = abs(promedio - PI_REAL)
+        err_prom_pct = err_prom / PI_REAL * 100
+        print(f"  {'─'*7}──┼──{'─'*8}──┼──{'─'*12}──┼──{'─'*11}──┼──{'─'*8}")
+        print(f"  {'PROMEDIO':>7}  │  {'':>8}  │  {promedio:>12.8f}  │  {err_prom:>11.8f}  │  {err_prom_pct:>7.4f}%")
+        print(f"\n  Desv. estándar:   {std:.8f}")
+        print(f"  Valor real de π:  {PI_REAL:.8f}")
+        print(f"\n  CONCLUSIÓN: promedio de {repeticiones} corridas = {promedio:.8f}")
+        print(f"  Error relativo del promedio: {err_prom_pct:.4f}%")
+        return promedio
 
     def estimar_con_n_fijo_detallado(self, funcion, a, b, n=None, nivel_confianza=95):
         if n is None:
@@ -1182,38 +1534,139 @@ class SimuladorMontecarlo:
     def rechazo_entre_curvas(self, f_piso, g_techo, n=10000, a=0, b=1):
         self._reset_seed()
         x = np.random.uniform(a, b, n)
-        y = np.random.uniform(0, 1, n)
+
+        x_lin = np.linspace(a, b, 1000)
+        try:
+            y_max = float(np.max(g_techo(x_lin)))
+        except Exception:
+            y_max = 1.0
+
+        y = np.random.uniform(0, y_max, n)
 
         techo = g_techo(x)
         piso = f_piso(x)
         aceptados = (y >= piso) & (y <= techo)
-        aciertos = np.sum(aceptados)
-        area_caja = (b - a) * 1.0
+        aciertos = int(np.sum(aceptados))
+        area_caja = (b - a) * y_max
         area_estimada = area_caja * (aciertos / n)
 
-        print("═" * 60)
-        print(" RESULTADOS: MÉTODO DE RECHAZO (ÁREA ENTRE CURVAS)")
-        print("═" * 60)
-        print(f" Dardos Totales:     {n}")
-        print(f" Dardos Aceptados:   {aciertos}")
-        print(f" Tasa de Aceptación: {aciertos/n*100:.2f}%")
-        print(f" Área Estimada:      {area_estimada:.6f}")
-        print("═" * 60)
+        try:
+            area_real, _ = spi.quad(lambda xv: max(0.0, float(g_techo(np.array([xv]))[0]) - float(f_piso(np.array([xv]))[0])), a, b)
+        except Exception:
+            try:
+                area_real, _ = spi.quad(lambda xv: max(0.0, float(g_techo(xv)) - float(f_piso(xv))), a, b)
+            except Exception:
+                area_real = None
+
+        W = 60
+        print("═" * W)
+        print(" MÉTODO DE RECHAZO — ÁREA ENTRE CURVAS")
+        print("═" * W)
+        print(f" Intervalo:          [{a}, {b}]")
+        print(f" Caja de muestreo:   [0, {y_max:.6f}]  (máx de g(x))")
+        print(f" Área de caja:       {area_caja:.6f}")
+        print()
+        print(f" Dardos Totales:     {n:,}")
+        print(f" Dardos Aceptados:   {aciertos:,}")
+        print(f" Tasa de Aceptación: {aciertos/n*100:.4f}%")
+        print()
+        print(f" Área Estimada:      {area_estimada:.8f}")
+        if area_real is not None:
+            error_abs = abs(area_estimada - area_real)
+            error_pct = error_abs / abs(area_real) * 100
+            print(f" Área Real (exacta): {area_real:.8f}")
+            print(f" Error Absoluto:     {error_abs:.8f}")
+            print(f" Error Relativo:     {error_pct:.4f}%")
+        print("═" * W)
 
         # Graph
-        x_lin = np.linspace(a, b, 500)
+        x_plot = np.linspace(a, b, 500)
         plt.figure(figsize=(8, 8))
         plt.scatter(x[~aceptados], y[~aceptados], color='red', s=2, alpha=0.4, label='Rechazados')
         plt.scatter(x[aceptados], y[aceptados], color='green', s=2, alpha=0.6, label='Aceptados')
-        plt.plot(x_lin, f_piso(x_lin), 'b-', linewidth=2, label='f(x) Piso')
-        plt.plot(x_lin, g_techo(x_lin), 'k-', linewidth=2, label='g(x) Techo')
-        plt.title(f"Rechazo entre curvas (n={n})\nÁrea ≈ {area_estimada:.4f}", fontweight='bold')
+        plt.plot(x_plot, f_piso(x_plot), 'b-', linewidth=2, label='f(x) Piso')
+        plt.plot(x_plot, g_techo(x_plot), 'k-', linewidth=2, label='g(x) Techo')
+        plt.title(f"Rechazo entre curvas (n={n})\nÁrea ≈ {area_estimada:.6f}", fontweight='bold')
         plt.xlim(a - 0.05, b + 0.05)
-        plt.ylim(-0.05, 1.05)
+        plt.ylim(-0.05, y_max * 1.05)
         plt.legend(markerscale=5)
         plt.grid(True, linestyle='--', alpha=0.5)
 
         return area_estimada
+
+    def rechazo_multi_run(self, f_piso, g_techo, n=10000, repeticiones=10, a=0, b=1):
+        try:
+            area_real, _ = spi.quad(lambda xv: max(0.0, float(g_techo(np.array([xv]))[0]) - float(f_piso(np.array([xv]))[0])), a, b)
+        except Exception:
+            try:
+                area_real, _ = spi.quad(lambda xv: max(0.0, float(g_techo(xv)) - float(f_piso(xv))), a, b)
+            except Exception:
+                area_real = None
+
+        x_lin = np.linspace(a, b, 1000)
+        try:
+            y_max = float(np.max(g_techo(x_lin)))
+        except Exception:
+            y_max = 1.0
+
+        resultados = []
+        W = 65
+        print("█" * W)
+        print("  ÁREA ENTRE CURVAS — MONTECARLO (Multi-corrida)")
+        print("█" * W)
+        print(f"\n  Método: Muestreo por rechazo en [{a}, {b}] × [0, {y_max:.4f}]")
+        print(f"  n por corrida: {n:,}  |  Repeticiones: {repeticiones}")
+        if area_real is not None:
+            print(f"  Área exacta (scipy): {area_real:.8f}")
+        print()
+        tiene_real = area_real is not None
+        print(f"  {'Corrida':>7}  │  {'n':>8}  │  {'Área est.':>12}  │  {'Error abs':>11}  │  {'Error %':>8}")
+        print(f"  {'─'*7}──┼──{'─'*8}──┼──{'─'*12}──┼──{'─'*11}──┼──{'─'*8}")
+        for i in range(repeticiones):
+            xr = np.random.uniform(a, b, n)
+            yr = np.random.uniform(0, y_max, n)
+            aceptados = int(np.sum((yr >= f_piso(xr)) & (yr <= g_techo(xr))))
+            area_est = (b - a) * y_max * aceptados / n
+            resultados.append(area_est)
+            if tiene_real:
+                ea = abs(area_est - area_real)
+                ep = ea / abs(area_real) * 100
+                print(f"  {i+1:>7}  │  {n:>8,}  │  {area_est:>12.8f}  │  {ea:>11.8f}  │  {ep:>7.4f}%")
+            else:
+                print(f"  {i+1:>7}  │  {n:>8,}  │  {area_est:>12.8f}  │  {'─':>11}  │  {'─':>7}")
+        promedio = float(np.mean(resultados))
+        std = float(np.std(resultados))
+        print(f"  {'─'*7}──┼──{'─'*8}──┼──{'─'*12}──┼──{'─'*11}──┼──{'─'*8}")
+        if tiene_real:
+            ep = abs(promedio - area_real) / abs(area_real) * 100
+            print(f"  {'PROMEDIO':>7}  │  {'':>8}  │  {promedio:>12.8f}  │  {abs(promedio-area_real):>11.8f}  │  {ep:>7.4f}%")
+        else:
+            print(f"  {'PROMEDIO':>7}  │  {'':>8}  │  {promedio:>12.8f}  │  {'─':>11}  │  {'─':>7}")
+        print(f"\n  Desv. estándar: {std:.8f}")
+        if tiene_real:
+            print(f"  Área real:      {area_real:.8f}")
+        print(f"\n  CONCLUSIÓN: promedio de {repeticiones} corridas = {promedio:.8f}")
+        if tiene_real:
+            print(f"  Error relativo del promedio: {abs(promedio-area_real)/abs(area_real)*100:.4f}%")
+
+        # Gráfico de visualización (muestra una corrida representativa)
+        n_vis = min(n, 5000)
+        x_vis = np.random.uniform(a, b, n_vis)
+        y_vis = np.random.uniform(0, y_max, n_vis)
+        mask_vis = (y_vis >= f_piso(x_vis)) & (y_vis <= g_techo(x_vis))
+        x_plot = np.linspace(a, b, 500)
+        plt.figure(figsize=(8, 7))
+        plt.scatter(x_vis[~mask_vis], y_vis[~mask_vis], color='red', s=2, alpha=0.3, label='Rechazados')
+        plt.scatter(x_vis[mask_vis], y_vis[mask_vis], color='green', s=2, alpha=0.5, label='Aceptados')
+        plt.plot(x_plot, f_piso(x_plot), 'b-', linewidth=2, label='f(x) Piso')
+        plt.plot(x_plot, g_techo(x_plot), 'k-', linewidth=2, label='g(x) Techo')
+        plt.title(f"Rechazo entre curvas ({repeticiones} corridas × n={n})\nÁrea promedio ≈ {promedio:.6f}", fontweight='bold')
+        plt.xlim(a - 0.05*(b - a), b + 0.05*(b - a))
+        plt.ylim(-0.05 * y_max, y_max * 1.1)
+        plt.legend(markerscale=5)
+        plt.grid(True, linestyle='--', alpha=0.5)
+
+        return promedio
 
 
 # ═══════════════════════════════════════════════════════════
@@ -1401,15 +1854,100 @@ def _newton_raphson_con_count(f, df, x0, tol, max_iter):
 # ═══════════════════════════════════════════════════════════
 
 def lagrange_con_k_y_df(x_pts, y_pts, idx_k, x_eval_df, h_df=None):
-    """
-    Construye polinomio Lagrange excluyendo el nodo idx_k (donde y es desconocido),
-    halla el valor que tendría ese nodo, después aplica DF central en x_eval_df
-    sobre una tabla generada por el polinomio (con paso h_df), y compara con la
-    derivada analítica del polinomio.
-    """
     x_pts = np.array(x_pts, dtype=float)
     y_pts = list(y_pts)
+    if h_df is None:
+        h_df = 0.5
 
+    # ── TABLA COMPLETA (sin nodo incógnito) ─────────────────────────────────
+    if idx_k is None:
+        print("█" * 80)
+        print(" PUNTO 2 — LAGRANGE (TABLA COMPLETA) + DIFERENCIAS FINITAS CENTRALES")
+        print("█" * 80)
+        print(f"\n  Nodos:")
+        print(f"  ┌{'─'*8}┬" + "┬".join("─" * 12 for _ in x_pts) + "┐")
+        print(f"  │ {'x':<6} │ " + " │ ".join(f"{float(xv):<10}" for xv in x_pts) + " │")
+        print(f"  │ {'y':<6} │ " + " │ ".join(f"{float(yv):<10}" for yv in y_pts) + " │")
+        print(f"  └{'─'*8}┴" + "┴".join("─" * 12 for _ in x_pts) + "┘")
+        print()
+        print("─" * 80)
+        print(f" PASO 1 — POLINOMIO DE LAGRANGE DE GRADO {len(x_pts)-1}")
+        print("─" * 80)
+        x_arr = np.array(x_pts)
+        y_arr = np.array([float(v) for v in y_pts])
+        poly_final = lagrange(x_arr, y_arr, x_eval=x_eval_df)
+
+        p_mas = float(poly_final(x_eval_df + h_df))
+        p_men = float(poly_final(x_eval_df - h_df))
+        p_act = float(poly_final(x_eval_df))
+        df_central = (p_mas - p_men) / (2 * h_df)
+
+        print("\n" + "─" * 80)
+        print(f" PASO 2 — DIFERENCIAS FINITAS CENTRALES EN x = {x_eval_df}  (h = {h_df})")
+        print("─" * 80)
+        print(f"\n  Tabla de valores del polinomio:")
+        print(f"  ┌{'─'*8}┬{'─'*16}┬{'─'*16}┬{'─'*16}┐")
+        print(f"  │ {'x':<6} │ {x_eval_df-h_df:<14} │ {x_eval_df:<14} │ {x_eval_df+h_df:<14} │")
+        print(f"  │ {'P(x)':<6} │ {p_men:<14.6f} │ {p_act:<14.6f} │ {p_mas:<14.6f} │")
+        print(f"  └{'─'*8}┴{'─'*16}┴{'─'*16}┴{'─'*16}┘")
+        print(f"\n  Fórmula:      f'(x) ≈ [f(x+h) - f(x-h)] / (2h)")
+        print(f"  Sustitución:  f'({x_eval_df}) ≈ [{p_mas:.6f} - {p_men:.6f}] / (2·{h_df})")
+        print(f"  Resultado:    f'({x_eval_df}) ≈ {df_central:.6f}")
+
+        print("\n" + "─" * 80)
+        print(f" PASO 3 — DERIVADA ANALÍTICA DEL POLINOMIO (verificación error < 1%)")
+        print("─" * 80)
+        deriv_poly = poly_final.deriv()
+        print(f"\n  P'(x) = {_formato_potencia(deriv_poly)}")
+        df_exacta = float(deriv_poly(x_eval_df))
+        print(f"  P'({x_eval_df}) = {df_exacta:.6f}")
+
+        err_abs = abs(df_central - df_exacta)
+        err_pct = (err_abs / abs(df_exacta) * 100) if df_exacta != 0 else err_abs * 100
+        print(f"\n  Error absoluto:  |{df_central:.6f} - {df_exacta:.6f}| = {err_abs:.2e}")
+        print(f"  Error relativo:  {err_abs:.2e} / |{df_exacta:.6f}| × 100 = {err_pct:.6f}%")
+        grado = len(x_pts) - 1
+        if err_pct < 1.0:
+            print(f"\n  ✓ {err_pct:.6f}% < 1%  →  CONDICIÓN CUMPLIDA  (h = {h_df})")
+            print(f"\n  📝 ¿Por qué el error es prácticamente cero?")
+            print(f"     El error de truncamiento de la fórmula de DF central es:")
+            print(f"         E = h²/6 · f'''(ξ)   para algún ξ ∈ (x-h, x+h)")
+            print(f"     El polinomio de Lagrange tiene grado {grado}, por lo que")
+            print(f"     su derivada de orden {grado+1} (y todas las superiores) es CERO.")
+            print(f"     → E = h²/6 · 0 = 0  (exacto en aritmética real)")
+            print(f"     El residuo {err_abs:.2e} es solo error de redondeo de punto flotante.")
+        else:
+            print(f"\n  ✗ {err_pct:.4f}% ≥ 1%  →  Reduciendo h hasta cumplir la condición...")
+            h_test = h_df / 2
+            for _ in range(15):
+                pm = float(poly_final(x_eval_df + h_test))
+                pn = float(poly_final(x_eval_df - h_test))
+                df_t = (pm - pn) / (2 * h_test)
+                ep = (abs(df_t - df_exacta) / abs(df_exacta) * 100) if df_exacta != 0 else abs(df_t - df_exacta) * 100
+                if ep < 1.0:
+                    print(f"  ✓ h = {h_test}  →  error = {ep:.6f}% < 1%  →  CONDICIÓN CUMPLIDA")
+                    df_central = df_t
+                    break
+                h_test /= 2
+            print(f"\n  📝 Nota teórica: error de DF central = h²/6 · f'''(ξ). Reducir h disminuye el error en O(h²).")
+
+        margen = (max(x_pts) - min(x_pts)) * 0.2
+        x_curva = np.linspace(min(x_pts) - margen, max(x_pts) + margen, 400)
+        plt.figure(figsize=(9, 6))
+        plt.plot(x_curva, poly_final(x_curva), color='#2563eb', linewidth=2, label='P(x) Lagrange')
+        plt.scatter(x_pts, [float(v) for v in y_pts], color='#111827', s=80, zorder=5, label='Nodos')
+        plt.scatter([x_eval_df], [p_act], color='#16a34a', s=140, zorder=6,
+                    marker='*', label=f"P({x_eval_df})={p_act:.4f},  f'≈{df_central:.4f}")
+        plt.axhline(0, color='#9ca3af', linewidth=0.8)
+        plt.title('Interpolación de Lagrange — tabla completa')
+        plt.xlabel('x'); plt.ylabel('y')
+        plt.grid(True, linestyle='--', alpha=0.5)
+        plt.legend()
+
+        print("\n" + "█" * 80 + "\n")
+        return {'df_central': df_central, 'df_exacta': df_exacta, 'poly': poly_final}
+
+    # ── NODO INCÓGNITO (comportamiento original) ─────────────────────────────
     print("█" * 80)
     print(" PUNTO 2 — LAGRANGE CON NODO INCÓGNITO + DF CENTRAL SOBRE EL POLINOMIO")
     print("█" * 80)
@@ -1465,8 +2003,6 @@ def lagrange_con_k_y_df(x_pts, y_pts, idx_k, x_eval_df, h_df=None):
     print(f"  P(x) = {_formato_potencia(poly_final)}")
 
     # PASO 3 — DF central
-    if h_df is None:
-        h_df = 0.5
     print("\n" + "─" * 80)
     print(f" PASO 3 — DIFERENCIAS FINITAS CENTRALES EN x = {x_eval_df}  (h = {h_df})")
     print("─" * 80)
@@ -1495,8 +2031,14 @@ def lagrange_con_k_y_df(x_pts, y_pts, idx_k, x_eval_df, h_df=None):
     df_exacta = float(deriv_poly(x_eval_df))
     print(f"  P'({x_eval_df}) = {df_exacta:.6f}")
 
-    err = abs(df_central - df_exacta)
-    print(f"\n  Error |DF central - exacta| = {err:.2e}")
+    err_abs = abs(df_central - df_exacta)
+    err_pct = (err_abs / abs(df_exacta) * 100) if df_exacta != 0 else err_abs * 100
+    print(f"\n  Error absoluto:  |{df_central:.6f} - {df_exacta:.6f}| = {err_abs:.2e}")
+    print(f"  Error relativo:  {err_pct:.6f}%")
+    if err_pct < 1.0:
+        print(f"  ✓ {err_pct:.6f}% < 1%  →  CONDICIÓN CUMPLIDA  (h = {h_df})")
+    else:
+        print(f"  ✗ {err_pct:.4f}% ≥ 1%  →  (usar h menor si se exige)")
 
     # Gráfico
     margen = (max(x_pts) - min(x_pts)) * 0.2
@@ -1520,6 +2062,126 @@ def lagrange_con_k_y_df(x_pts, y_pts, idx_k, x_eval_df, h_df=None):
 
     print("\n" + "█" * 80 + "\n")
     return {'k': k_val, 'df_central': df_central, 'df_exacta': df_exacta, 'poly': poly_final}
+
+
+# ─────────────────────────────────────────────────────────────
+#  PUNTO 2 (variante) — f(x) conocida + Lagrange + Error + DF
+# ─────────────────────────────────────────────────────────────
+
+def lagrange_funcion_y_df(x_pts, funcion_str, xi_error, x_eval_df, h_df):
+    """
+    Variante del Punto 2: f(x) está dada. Auto-genera y_i = f(x_i),
+    construye el polinomio de Lagrange, calcula error local en ξ y cota
+    global, después aplica DF central en x_eval_df (paso h_df) sobre la
+    tabla generada por el polinomio y compara con la derivada analítica
+    de f.
+    """
+    x_pts = np.array(x_pts, dtype=float)
+    x_sym = sp.symbols('x')
+    f_sym = sp.sympify(funcion_str)
+    f_num = sp.lambdify(x_sym, f_sym, modules=['numpy'])
+
+    y_pts = np.array([float(f_num(xv)) for xv in x_pts])
+
+    print("█" * 80)
+    print(" PUNTO 2 (variante) — f(x) CONOCIDA + LAGRANGE + ERROR + DF CENTRAL")
+    print("█" * 80)
+    print(f"\n  Función dada:  f(x) = {pretty(f_sym)}")
+    print(f"\n  Tabla auto-generada desde f(x):")
+    print(f"  ┌{'─'*8}┬" + "┬".join("─" * 14 for _ in x_pts) + "┐")
+    print(f"  │ {'x':<6} │ " + " │ ".join(f"{xv:<12g}" for xv in x_pts) + " │")
+    print(f"  │ {'f(x)':<6} │ " + " │ ".join(f"{yv:<12.6f}" for yv in y_pts) + " │")
+    print(f"  └{'─'*8}┴" + "┴".join("─" * 14 for _ in x_pts) + "┘")
+
+    # PASO 1 — Polinomio + error local + cota global (los hace lagrange() con funcion_exacta)
+    print("\n" + "─" * 80)
+    print(" PASO 1 — POLINOMIO DE LAGRANGE + ANÁLISIS DE ERROR")
+    print("─" * 80 + "\n")
+    poly_final = lagrange(x_pts, y_pts, x_eval=xi_error, funcion_exacta=f_num)
+
+    # PASO 2 — DF central usando el polinomio
+    print("\n" + "─" * 80)
+    print(f" PASO 2 — DF CENTRAL EN x = {x_eval_df}  (h = {h_df})")
+    print("─" * 80)
+
+    x_men = x_eval_df - h_df
+    x_mas = x_eval_df + h_df
+    p_men = float(poly_final(x_men))
+    p_mas = float(poly_final(x_mas))
+    p_act = float(poly_final(x_eval_df))
+
+    en_tabla_men = any(abs(x_men - xv) < 1e-9 for xv in x_pts)
+    en_tabla_mas = any(abs(x_mas - xv) < 1e-9 for xv in x_pts)
+
+    print(f"\n  Tabla a usar para DF central:")
+    nota_men = "(coincide con nodo)" if en_tabla_men else "(evaluado en P(x))"
+    nota_mas = "(coincide con nodo)" if en_tabla_mas else "(evaluado en P(x))"
+    print(f"  ┌{'─'*10}┬{'─'*22}┬{'─'*22}┬{'─'*22}┐")
+    print(f"  │ {'x':<8} │ {x_men:<20g} │ {x_eval_df:<20g} │ {x_mas:<20g} │")
+    print(f"  │ {'P(x)':<8} │ {p_men:<20.6f} │ {p_act:<20.6f} │ {p_mas:<20.6f} │")
+    print(f"  └{'─'*10}┴{'─'*22}┴{'─'*22}┴{'─'*22}┘")
+    print(f"  Nota:  x-h {nota_men}  |  x+h {nota_mas}")
+
+    df_central = (p_mas - p_men) / (2 * h_df)
+    print(f"\n  Fórmula DF central:  f'(x) ≈ [P(x+h) - P(x-h)] / (2h)")
+    print(f"  Sustitución:         f'({x_eval_df}) ≈ [{p_mas:.6f} - {p_men:.6f}] / (2·{h_df})")
+    print(f"  Resultado:           f'({x_eval_df}) ≈ {df_central:.6f}")
+
+    # PASO 3 — Derivada analítica de f (¡no del polinomio!)
+    print("\n" + "─" * 80)
+    print(f" PASO 3 — DERIVADA ANALÍTICA DE f(x) (verificación)")
+    print("─" * 80)
+    df_sym = sp.diff(f_sym, x_sym)
+    df_num = sp.lambdify(x_sym, df_sym, modules=['numpy'])
+    df_exacta = float(df_num(x_eval_df))
+    print(f"\n  f'(x) = {pretty(df_sym)}")
+    print(f"  f'({x_eval_df}) = {df_exacta:.6f}")
+
+    err_df = abs(df_central - df_exacta)
+    print(f"\n  Error |DF central - f'(x) exacto| = {err_df:.6e}")
+
+    # Tabla resumen
+    print("\n" + "─" * 80)
+    print(" TABLA RESUMEN")
+    print("─" * 80)
+    print(f"\n  ┌─────────────────────────────────────────────┐")
+    print(f"  │ Polinomio de Lagrange grado n = {len(x_pts)-1:<10}  │")
+    print(f"  │ ξ (error local)        = {xi_error:<18.4f} │")
+    print(f"  │ P(ξ)                   = {float(poly_final(xi_error)):<18.6f} │")
+    print(f"  │ f(ξ)                   = {float(f_num(xi_error)):<18.6f} │")
+    print(f"  │ Error local            = {abs(float(f_num(xi_error)) - float(poly_final(xi_error))):<18.6e} │")
+    print(f"  │ ─────────────────────────────────────────── │")
+    print(f"  │ x donde se halla f'(x) = {x_eval_df:<18.4f} │")
+    print(f"  │ DF central             = {df_central:<18.6f} │")
+    print(f"  │ f'(x) exacto           = {df_exacta:<18.6f} │")
+    print(f"  │ |Error DF|             = {err_df:<18.6e} │")
+    print(f"  └─────────────────────────────────────────────┘")
+
+    # Gráfico
+    margen = (max(x_pts) - min(x_pts)) * 0.2
+    x_curva = np.linspace(min(x_pts) - margen, max(x_pts) + margen, 400)
+    plt.figure(figsize=(9, 6))
+    plt.plot(x_curva, poly_final(x_curva), color='#2563eb', linewidth=2, label='P(x) Lagrange')
+    plt.plot(x_curva, f_num(x_curva), '--', color='#16a34a', linewidth=1.6, label='f(x) exacta')
+    plt.scatter(x_pts, y_pts, color='#111827', s=70, zorder=5, label='Nodos')
+    plt.scatter([xi_error], [float(poly_final(xi_error))], color='#dc2626', s=110,
+                zorder=6, marker='D', label=f'ξ = {xi_error}')
+    plt.scatter([x_eval_df], [float(poly_final(x_eval_df))], color='#f59e0b', s=120,
+                zorder=6, marker='*', label=f"x={x_eval_df}: f'≈{df_central:.4f}")
+    plt.axhline(0, color='#9ca3af', linewidth=0.8)
+    plt.title('Punto 2 (variante) — f(x) conocida + Lagrange + DF')
+    plt.xlabel('x')
+    plt.ylabel('y')
+    plt.grid(True, linestyle='--', alpha=0.5)
+    plt.legend()
+
+    print("\n" + "█" * 80 + "\n")
+    return {
+        'poly': poly_final,
+        'df_central': df_central,
+        'df_exacta': df_exacta,
+        'error_df': err_df,
+    }
 
 
 # ═══════════════════════════════════════════════════════════
@@ -2151,7 +2813,9 @@ def edo_euler_rk4(f_str, x0, y0, x_final, h, var_x='x', var_y='y',
         print(f"  │ {i:<3} │ {xi:<12.6f} │ {yi:<14.6f} │ {fi:<14.6f} │ {y_next:<14.6f} │")
         y_euler.append(y_next)
         yi = y_next
+    print(f"  │ {n_pasos:<3} │ {xs[n_pasos]:<12.6f} │ {yi:<14.6f} │ {'—':<14} │ {'—':<14} │")
     print(f"  └{'─'*5}┴{'─'*14}┴{'─'*16}┴{'─'*16}┴{'─'*16}┘")
+    print(f"\n  ► Iteraciones realizadas: {n_pasos}   →   y({xfin_show}) = {yi:.6f}")
 
     # --- RK4 ---
     print("\n" + "═" * 80)
@@ -2179,7 +2843,9 @@ def edo_euler_rk4(f_str, x0, y0, x_final, h, var_x='x', var_y='y',
         print(f"  │ {i:<3} │ {xi:<10.6f} │ {yi:<12.6f} │ {k1:<10.4f} │ {k2:<10.4f} │ {k3:<10.4f} │ {k4:<10.4f} │ {y_next:<12.6f} │")
         y_rk4.append(y_next)
         yi = y_next
+    print(f"  │ {n_pasos:<3} │ {xs[n_pasos]:<10.6f} │ {yi:<12.6f} │ {'—':<10} │ {'—':<10} │ {'—':<10} │ {'—':<10} │ {'—':<12} │")
     print(f"  └{'─'*5}┴{'─'*12}┴{'─'*14}┴{'─'*12}┴{'─'*12}┴{'─'*12}┴{'─'*12}┴{'─'*14}┘")
+    print(f"\n  ► Iteraciones realizadas: {n_pasos}   →   y({xfin_show}) = {yi:.6f}")
 
     # --- Comparación ---
     print("\n" + "═" * 80)

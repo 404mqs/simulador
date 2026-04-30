@@ -78,13 +78,18 @@ def index():
 def api_aitken():
     d = request.json
 
-    _, f_num, err_f = parse_funcion(d.get('f', ''))
+    f_str = d.get('f', '').strip()
+    g_str = d.get('g', '').strip()
+
+    f_sym, f_num, err_f = parse_funcion(f_str)
     if err_f:
         return json_error(f'Error en f(x) para Bolzano: {err_f}')
 
-    _, g_num, err_g = parse_funcion(d.get('g', ''))
-    if err_g:
-        return json_error(f'Error en g(x) de iteración: {err_g}')
+    g_num = None
+    if g_str:
+        _, g_num, err_g = parse_funcion(g_str)
+        if err_g:
+            return json_error(f'Error en g(x) de iteración: {err_g}')
 
     try:
         a = float(d['a'])
@@ -101,6 +106,16 @@ def api_aitken():
     sys.stdout = buf
     try:
         metodos.demostrar_bolzano(f_num, a, b)
+
+        if g_num is None:
+            # Auto-despeje de g(x) desde f(x)
+            x_sym = sp.Symbol('x')
+            _, g_num = metodos._buscar_g_desde_f(f_sym, x_sym, x0)
+            if g_num is None:
+                print("\n🛑 No se pudo calcular g(x) automáticamente. Ingresala manualmente.")
+                sys.stdout = old
+                return jsonify({'output': buf.getvalue(), 'imagen': None})
+
         cumple = metodos.verificar_lipschitz_semilla(g_num, x0)
         if cumple or forzar:
             if not cumple:
@@ -129,39 +144,71 @@ def api_newton_raphson():
     if err:
         return json_error(f'Error en f(x): {err}')
 
+    x_sym = sp.Symbol('x')
+
     # Derivada automática si no se provee
     if df_str:
-        _, df_num, err_df = parse_funcion(df_str)
+        df_sym, df_num, err_df = parse_funcion(df_str)
         if err_df:
             return json_error(f'Error en f\'(x): {err_df}')
     else:
         try:
-            x_sym = sp.Symbol('x')
             df_sym = sp.diff(f_sym, x_sym)
             df_num = sp.lambdify(x_sym, df_sym, modules=['numpy'])
         except Exception as e:
             return json_error(f'No se pudo derivar automáticamente: {e}')
 
     try:
-        x0 = float(d['x0'])
         tol = float(d.get('tol', 1e-8))
         max_iter = int(d.get('max_iter', 50))
     except Exception as e:
         return json_error(f'Parámetros inválidos: {e}')
 
+    x0_str = str(d.get('x0', '')).strip()
+    a_str = str(d.get('a', '')).strip()
+    b_str = str(d.get('b', '')).strip()
+    a = float(a_str) if a_str else None
+    b = float(b_str) if b_str else None
+
+    if x0_str:
+        try:
+            x0 = float(x0_str)
+        except Exception as e:
+            return json_error(f'x₀ inválido: {e}')
+    elif a is not None and b is not None:
+        x0 = None  # la función lo calcula con scan redondo
+    else:
+        return json_error('Ingresá x₀ o el intervalo [a, b] para calcularla automáticamente.')
+
+    f_pretty = metodos.pretty(f_sym)
+    df_pretty = metodos.pretty(df_sym)
+
     plt.close('all')
-    output, raiz, error = run_capture(metodos.newton_raphson, f_num, df_num, x0, tol, max_iter)
+    output, raiz, error = run_capture(
+        metodos.newton_raphson_elaborado,
+        f_num, df_num, x0, tol, max_iter,
+        f_pretty, df_pretty, a, b
+    )
     if error:
         return json_error(error, 500)
 
     # Gráfico
     try:
-        rng_plot = abs(x0) * 1.5 + 2
-        x_vals = np.linspace(x0 - rng_plot, x0 + rng_plot, 600)
+        if a is not None and b is not None:
+            margin = (b - a) * 0.3 or 1
+            x_vals = np.linspace(a - margin, b + margin, 600)
+        elif raiz is not None:
+            rng_plot = abs(raiz) * 1.5 + 2
+            x_vals = np.linspace(raiz - rng_plot, raiz + rng_plot, 600)
+        else:
+            x_vals = np.linspace(-5, 5, 600)
         y_vals = f_num(x_vals)
         plt.figure(figsize=(8, 5))
         plt.plot(x_vals, y_vals, color='#2563eb', linewidth=2, label='f(x)')
         plt.axhline(0, color='#374151', linewidth=1)
+        if a is not None:
+            plt.axvline(a, color='#9ca3af', linewidth=0.7, linestyle=':')
+            plt.axvline(b, color='#9ca3af', linewidth=0.7, linestyle=':')
         if raiz is not None:
             plt.plot(raiz, 0, 'ro', markersize=9, zorder=5, label=f'Raíz ≈ {raiz:.6f}')
         plt.title('Newton-Raphson')
@@ -295,11 +342,15 @@ def api_newton_cotes():
         metodo_str = d.get('metodo', '').strip() or None
         xi_str = str(d.get('xi_eval', '')).strip()
         xi_eval = float(xi_str) if xi_str else None
+        err_pct_str = str(d.get('verificar_error_pct', '')).strip()
+        verificar_error_pct = float(err_pct_str) if err_pct_str else None
+        comparar_simpson = bool(d.get('comparar_simpson', False))
     except Exception as e:
         return json_error(f'Parámetros inválidos: {e}')
 
     output, _, error = run_capture(
-        metodos.reporte_newton_cotes, funcion_str, a, b, n, metodo_str, xi_eval
+        metodos.reporte_newton_cotes, funcion_str, a, b, n, metodo_str, xi_eval,
+        verificar_error_pct, comparar_simpson
     )
     if error:
         return json_error(error, 500)
@@ -327,9 +378,13 @@ def api_montecarlo():
     if tipo == 'pi':
         try:
             n = int(d.get('n', 10000))
+            repeticiones = int(d.get('repeticiones', 1))
         except Exception as e:
             return json_error(f'Parámetros inválidos: {e}')
-        output, _, error = run_capture(sim.estimar_pi_detallado, n)
+        if repeticiones > 1:
+            output, _, error = run_capture(sim.estimar_pi_multi_run, n, repeticiones)
+        else:
+            output, _, error = run_capture(sim.estimar_pi_detallado, n)
 
     elif tipo == 'simple':
         funcion_str = d.get('funcion', '').strip()
@@ -385,21 +440,87 @@ def api_montecarlo():
     elif tipo == 'rechazo':
         f_str = d.get('f_piso', '').strip()
         g_str = d.get('g_techo', '').strip()
-        _, f_num, err_f = parse_funcion(f_str)
-        _, g_num, err_g = parse_funcion(g_str)
+        f_sym_r, f_num, err_f = parse_funcion(f_str)
+        g_sym_r, g_num, err_g = parse_funcion(g_str)
         if err_f:
             return json_error(f'Error en f(x) piso: {err_f}')
         if err_g:
             return json_error(f'Error en g(x) techo: {err_g}')
         try:
             n = int(d.get('n', 10000))
-            a = float(d.get('a', 0))
-            b = float(d.get('b', 1))
+            repeticiones = int(d.get('repeticiones', 1))
         except Exception as e:
             return json_error(f'Parámetros inválidos: {e}')
-        output, _, error = run_capture(
-            sim.rechazo_entre_curvas, f_num, g_num, n, a, b
-        )
+
+        a_str = str(d.get('a', '')).strip()
+        b_str = str(d.get('b', '')).strip()
+        inter_output = ''
+
+        if not a_str or not b_str:
+            try:
+                x_sym = sp.Symbol('x')
+                eq = sp.simplify(f_sym_r - g_sym_r)
+                soluciones = sp.solve(eq, x_sym)
+                reales = []
+                for s in soluciones:
+                    try:
+                        val = complex(s.evalf())
+                        if abs(val.imag) < 1e-9:
+                            reales.append(val.real)
+                    except Exception:
+                        pass
+                reales = sorted(reales)
+                if len(reales) < 2:
+                    return json_error('No se encontraron 2 intersecciones reales. Ingresá a y b manualmente.')
+                a, b = reales[0], reales[-1]
+                W = 60
+                lines = [
+                    '═' * W,
+                    ' PASO PREVIO: INTERVALO DE INTEGRACIÓN',
+                    '═' * W,
+                    ' Hallamos dónde se cruzan las curvas igualando f(x) = g(x):',
+                    '',
+                    f'   {metodos.pretty(f_sym_r)} = {metodos.pretty(g_sym_r)}',
+                    '',
+                    f'   {metodos.pretty(f_sym_r)} - ({metodos.pretty(g_sym_r)}) = 0',
+                    f'   {metodos.pretty(eq)} = 0',
+                    '',
+                    ' Soluciones reales:',
+                ]
+                for s in soluciones:
+                    try:
+                        val = complex(s.evalf())
+                        if abs(val.imag) < 1e-9:
+                            lines.append(f'   x = {metodos.pretty(s)}  ≈  {val.real:.6f}')
+                    except Exception:
+                        pass
+                lines += [
+                    '',
+                    f' → Intervalo detectado: a = {a}, b = {b}',
+                    '═' * W,
+                    '',
+                ]
+                inter_output = '\n'.join(lines) + '\n'
+            except Exception as e:
+                return json_error(f'No se pudo calcular el intervalo automáticamente: {e}. Ingresá a y b manualmente.')
+        else:
+            try:
+                a = float(a_str)
+                b = float(b_str)
+            except Exception as e:
+                return json_error(f'Parámetros inválidos: {e}')
+
+        if repeticiones > 1:
+            output, _, error = run_capture(
+                sim.rechazo_multi_run, f_num, g_num, n, repeticiones, a, b
+            )
+        else:
+            output, _, error = run_capture(
+                sim.rechazo_entre_curvas, f_num, g_num, n, a, b
+            )
+        if error:
+            return json_error(error, 500)
+        output = inter_output + output
     else:
         return json_error(f'Tipo desconocido: {tipo}')
 
@@ -674,6 +795,38 @@ def api_parcial_punto1():
 @app.route('/api/parcial/punto2', methods=['POST'])
 def api_parcial_punto2():
     d = request.json or {}
+
+    funcion_str = str(d.get('funcion', '')).strip()
+
+    # ─── VARIANTE B: f(x) conocida ─────────────────────
+    if funcion_str:
+        try:
+            x_pts = [float(v.strip()) for v in d['x_puntos'].split(',')]
+            x_eval_df = float(d.get('x_eval_df', 0.75))
+            h_str = str(d.get('h_df', '')).strip()
+            h_df = float(h_str) if h_str else 0.25
+            xi_str = str(d.get('xi_error', '')).strip()
+            if not xi_str:
+                return json_error('Para esta variante hay que dar ξ (xi para error local).')
+            xi_error = float(xi_str)
+        except Exception as e:
+            return json_error(f'Parámetros inválidos: {e}')
+
+        # validar la función
+        _, _, err = parse_funcion(funcion_str)
+        if err:
+            return json_error(f'Error en f(x): {err}')
+
+        plt.close('all')
+        output, _, error = run_capture(
+            metodos.lagrange_funcion_y_df,
+            x_pts, funcion_str, xi_error, x_eval_df, h_df
+        )
+        if error:
+            return json_error(error, 500)
+        return jsonify({'output': output, 'imagen': get_graph_b64()})
+
+    # ─── VARIANTE A: nodo k desconocido (comportamiento original) ─────
     try:
         x_pts = [float(v.strip()) for v in d['x_puntos'].split(',')]
         y_raw = [v.strip() for v in d['y_puntos'].split(',')]
@@ -685,8 +838,7 @@ def api_parcial_punto2():
                 y_pts.append(0.0)
             else:
                 y_pts.append(float(v))
-        if idx_k is None:
-            idx_k = int(d.get('idx_k', 2))
+        # idx_k queda None si no hay k/? → tabla completa, no hay nodo incógnito
         x_eval_df = float(d.get('x_eval_df', 2.5))
         h_str = str(d.get('h_df', '')).strip()
         h_df = float(h_str) if h_str else None
